@@ -66,10 +66,25 @@ with tempfile.TemporaryDirectory() as tmp:
     r=subprocess.run(['bash','-c',header+block+'\nbackup'],env=settings,capture_output=True)
     assert r.returncode and (backup/'config.tar.gz').read_bytes()==previous
     (live/'optional-missing').unlink()
-    tool('tar','#!/bin/sh\nexit 2\n')
-    r=subprocess.run(['bash','-c',header+block+'\nbackup'],env=settings,capture_output=True)
-    assert r.returncode!=0 and (backup/'config.tar.gz').read_bytes()==previous
-    (tools/'tar').unlink()
+    # Only files created by this invocation may be removed, even when
+    # verification or the final rename fails after a complete archive.
+    unrelated = backup/'config.tar.gz.tmp.other'
+    unrelated.write_text('keep')
+    scratch = base/'scratch'
+    scratch.mkdir()
+    for name, failure in [
+        ('tar', 'exit 2'),
+        ('tar', '[ "$1" != tzf ] || exit 2'),
+        ('mv', 'exit 2'),
+    ]:
+        tool(name, f'#!/bin/sh\n{failure}\nexec {shutil.which(name)} "$@"\n')
+        r=subprocess.run(['bash','-c',header+block+'\nbackup'],
+                         env={**settings, 'TMPDIR': str(scratch)}, capture_output=True)
+        assert r.returncode and (backup/'config.tar.gz').read_bytes()==previous
+        assert set(backup.iterdir()) == {backup/'config.tar.gz', unrelated}
+        assert unrelated.read_text() == 'keep' and not list(scratch.iterdir())
+        (tools/name).unlink()
+    unrelated.unlink()
     for failure in ('exit 0', 'echo /etc/passwd; exit 1'):
         tool('sysupgrade', '#!/bin/sh\n'+failure+'\n')
         r=subprocess.run(['bash','-c',header+block+'\nbackup'],env=settings,capture_output=True)

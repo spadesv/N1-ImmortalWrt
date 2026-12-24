@@ -185,7 +185,7 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     }
     const view = new Function('view', 'fs', 'ui', 'E', '_', 'rpc', 'window', 'L', 'form', 'n1Upgrade', flash)(
         { extend: x => x }, api, ui, E, x => x,
-        { getSessionID: () => 'session' }, { location: { host: '192.168.2.253' } },
+        { getSessionID: () => 'session' }, { location: { host: 'router.lan' } },
         { env: { cgi_base: '/cgi-bin' }, hasViewPermission: () => true,
           resolveDefault: (p, fallback) => p.catch(() => fallback),
           bind: (fn, ctx, ...args) => fn.bind(ctx, ...args) },

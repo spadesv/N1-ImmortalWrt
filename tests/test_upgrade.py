@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
+read_settings = runpy.run_path(str(PROJECT / 'scripts/build_metadata.py'))['read_settings']
+default_ip = read_settings(PROJECT / 'config/common.env')['N1_DEFAULT_LAN_IP']
 COMMIT = 'a' * 40
 localize = runpy.run_path(str(PROJECT / 'scripts/cli_i18n.py'))['localize']
 messages = json.loads((PROJECT / 'config/cli-i18n.json').read_text())
@@ -173,7 +175,7 @@ check_software() { package_count=0; }
         result = run(check_worker + 'main ' + operation)
         assert result.returncode and '配置恢复未完成' in result.stderr, result.stderr
     interrupted.rmdir()
-    for mode, address in [('clean', '192.168.2.253'), ('keep', '')]:
+    for mode, address in [('clean', default_ip), ('keep', '')]:
         reset()
         result = run(check_worker + f'main check {mode}; wait "$!"')
         assert result.returncode == 0, result.stderr
@@ -510,7 +512,7 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
                                  checksum(upload), str(image_root), str(runtime), str(oldroot), mode],
                                 capture_output=True, text=True, env=env)
         if mode.startswith('reset'):
-            assert result.stdout.strip() == '192.168.2.253', result.stderr
+            assert result.stdout.strip() == default_ip, result.stderr
             assert (work / 'user-file').read_text() == 'userdata\n'
         assert not (stage / 'next').exists()
         if mode in ['backup-failure', 'backup-verify', 'reset-full', 'late-full', 'copy-failure']:

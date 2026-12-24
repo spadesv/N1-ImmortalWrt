@@ -4,6 +4,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const common = fs.readFileSync(path.join(__dirname, '../config/common.env'), 'utf8');
+const defaultIP = common.match(/^N1_DEFAULT_LAN_IP=(.+)$/m)[1];
+assert.equal(require('node:net').isIPv4(defaultIP), true);
 const source = fs.readFileSync(path.join(__dirname,
     '../files/common/www/luci-static/resources/n1/upgrade.js'), 'utf8');
 const translations = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/i18n/zh-cn.json'), 'utf8'));
@@ -298,9 +301,9 @@ async function testShutdown() {
 
 (async function() {
     await testShutdown();
-    await test(false, false, '192.168.2.253', '192.168.2.253', { reset: true });
-    await test(true, false, '192.168.2.253', '10.20.3.42:8443');
-    await test(false, false, '192.168.2.253', '192.168.2.253');
+    await test(false, false, defaultIP, defaultIP, { reset: true });
+    await test(true, false, defaultIP, '10.20.3.42:8443');
+    await test(false, false, defaultIP, defaultIP);
     await test(false, false, '192.168.6.253', '192.168.6.253');
     await test(false, false, '999.0.0.1');
     await test(false, false, '');
@@ -308,11 +311,11 @@ async function testShutdown() {
     await test(true, false, '', null, { uploadFailure: true });
     await test(true, false, '', null, { checkFailure: true });
     await test(true, false, '', null, { checkFailure: 'reason' });
-    await test(true, false, '192.168.2.253', '10.20.3.42:8443', { extras: '2' });
-    await test(false, false, '192.168.2.253', null, { writeFailure: true });
-    await test(false, false, '192.168.2.253', '192.168.2.253', { disconnectOnReboot: true });
-    await test(true, false, '192.168.2.253', '192.168.2.253', { change: true, extras: '2' });
-    await test(false, false, '192.168.2.253', '10.20.3.42:8443', { change: true });
-    await test(true, false, '192.168.2.253', null, { change: true, replaced: true });
+    await test(true, false, defaultIP, '10.20.3.42:8443', { extras: '2' });
+    await test(false, false, defaultIP, null, { writeFailure: true });
+    await test(false, false, defaultIP, defaultIP, { disconnectOnReboot: true });
+    await test(true, false, defaultIP, defaultIP, { change: true, extras: '2' });
+    await test(false, false, defaultIP, '10.20.3.42:8443', { change: true });
+    await test(true, false, defaultIP, null, { change: true, replaced: true });
     console.log('Upgrade view: exact Chinese options and confirmation, failure, mode changes, and all progress states passed.');
 })().catch(error => { console.error(error); process.exit(1); });

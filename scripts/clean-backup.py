@@ -22,16 +22,16 @@ assert s.count('    echo "${BACKUP_LIST}"') == 1
 s = s.replace('    echo "${BACKUP_LIST}"', '    exec /usr/libexec/n1/backup discover')
 a = s.index('    eval tar czf "${BACKUP_FILE}" "${BACKUP_LIST}" 2>/dev/null\n')
 b = s.index('\n}\n', a)
-s = s[:a] + '''    local temporary="${BACKUP_FILE}.tmp"
-    manifest=$(mktemp) || exit 1
+s = s[:a] + '''    manifest=$(mktemp) || exit 1
     trap 'rm -f -- "$manifest"' EXIT
+    temporary=$(mktemp "${BACKUP_FILE}.tmp.XXXXXX") || error_msg "备份保存失败"
+    trap 'rm -f -- "$manifest" "$temporary"' EXIT
     /usr/libexec/n1/backup discover >"$manifest" || exit 1
     if ! (umask 077; tar --no-recursion --hard-dereference -czpf "$temporary" --verbatim-files-from -T "$manifest"); then
-        rm -f "$temporary"
         error_msg "备份失败，原备份未覆盖"
     fi
     tar tzf "$temporary" >/dev/null || error_msg "备份完整性检查失败"
-    mv -f "$temporary" "$BACKUP_FILE" || error_msg "备份保存失败"
+    mv -fT "$temporary" "$BACKUP_FILE" || error_msg "备份保存失败"
     sync || error_msg "备份同步失败"
     echo "备份已保存至 [ ${BACKUP_FILE} ]，请下载并妥善保管。"
     exit 0''' + s[b:]

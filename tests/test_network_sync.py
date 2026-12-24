@@ -4,12 +4,15 @@
 """Exercise LAN changes with isolated command stubs; never change host networking."""
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 project = Path(__file__).resolve().parents[1]
+read_settings = runpy.run_path(str(project / 'scripts/build_metadata.py'))['read_settings']
+default_ip = read_settings(project / 'config/common.env')['N1_DEFAULT_LAN_IP']
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     def tool(name, content):
@@ -120,7 +123,7 @@ p.write_text(json.dumps(state))
         preset = preset.replace(original, str(replacement))
     tool('logger', '#!/bin/sh\nexit 0\n')
     subprocess.run(['sh', str(tool('first-boot', preset))], env=env, check=True)
-    assert json.loads(state.read_text())['network.lan.ipaddr'] == '192.168.2.253'
+    assert json.loads(state.read_text())['network.lan.ipaddr'] == default_ip
     assert json.loads(state.read_text())['network.lan.gateway'] == '192.168.2.1'
     initial = json.loads(state.read_text())
     assert initial['firewall.n1_bypass_snat.name'] == 'N1 IPv4 Masquerade'
@@ -132,7 +135,7 @@ p.write_text(json.dumps(state))
     subprocess.run(['uci', 'commit', 'firewall'], env=env, check=True)
     hotplug = (project/'files/common/etc/hotplug.d/iface/95-n1-network').read_text()
     hotplug = tool('lan-hotplug', hotplug.replace('/usr/libexec/n1/network-sync.sh', str(runner)))
-    for addresses in ['192.168.2.253/24','192.168.10.2/24','10.20.3.2/23','172.16.1.2/24 10.0.0.2/24']:
+    for addresses in [f'{default_ip}/24','192.168.10.2/24','10.20.3.2/23','172.16.1.2/24 10.0.0.2/24']:
         subprocess.run(['uci', 'set', 'network.lan.ipaddr='+addresses], env=env, check=True)
         subprocess.run(['uci', 'commit', 'network'], env=env, check=True)
         previous=reloads.read_text() if reloads.exists() else ''
