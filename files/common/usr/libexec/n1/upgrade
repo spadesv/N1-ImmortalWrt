@@ -421,7 +421,7 @@ valid_boot_root() {
 
 check_running_boot() {
     local uuid
-    [[ ! -e "$stage/boot-backup/pending" ]] ||
+    [[ ! -e "$stage/boot-backup/pending" && ! -L "$stage/boot-backup/pending" ]] ||
         die '上次启动文件处理尚未完成核验。请保持设备运行，通过 SSH 检查日志。'
     uuid=$(lsblk -dn -o UUID "$root") || die '无法读取当前系统分区的 UUID'
     [[ -n "$uuid" && -s /boot/zImage && -s /boot/uInitrd && -s /boot/uEnv.txt ]] ||
@@ -599,9 +599,18 @@ EOF
     # an interruption must not let a retry overwrite the boot backup.
     : >"$bootbackup/pending"
     sync
-    if ! (clear_boot &&
-          cp -R "$stage/new-boot/." /boot/ && sync &&
-          (cd /boot; sha256sum -c "$stage/copied-boot.sha256" >&2)); then
+    # A worker-only signal can arrive while cp is still running. Wait for
+    # the writer, then roll back before allowing the worker to exit.
+    local interrupted=0 verified=0
+    trap 'interrupted=1' TERM INT
+    if clear_boot && (( !interrupted )) &&
+       cp -R "$stage/new-boot/." /boot/ && (( !interrupted )) && sync &&
+       (cd /boot && sha256sum -c "$stage/copied-boot.sha256" >&2); then
+        verified=1
+    fi
+    # Finish rollback or commit without interrupting the recovery commands.
+    trap '' TERM INT
+    if (( interrupted || !verified )); then
         if clear_boot && tar -xpf "$bootbackup/boot.tar" -C /boot && sync &&
            tar -df "$bootbackup/boot.tar" -C /boot &&
            rm -f "$bootbackup/pending"; then
@@ -610,6 +619,8 @@ EOF
         die '启动文件恢复未通过核验，已保留备份。请保持设备运行，通过 SSH 检查日志。'
     fi
     rm -f "$bootbackup/pending" || die '启动文件已写入，但无法保存操作状态。请通过 SSH 查看日志。'
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
     set_phase finishing
     rm -rf "$stage/new-boot" || echo '启动临时目录清理失败' >&2
     sync
@@ -823,7 +834,9 @@ main() {
                 checked) cat "$stage/info" ;;
                 checking|running) cat "$stage/phase" ;;
                 failed)
-                    if [[ -s "$stage/error" ]]; then
+                    if [[ ! -s "$stage/error" && ( -e "$stage/boot-backup/pending" || -L "$stage/boot-backup/pending" ) ]]; then
+                        printf 'N1_ERROR: %s\n' '上次启动文件处理尚未完成核验。请保持设备运行，通过 SSH 检查日志。'
+                    elif [[ -s "$stage/error" ]]; then
                         printf 'N1_ERROR: %s\n' "$(head -n 1 "$stage/error")"
                     fi
                     ;;

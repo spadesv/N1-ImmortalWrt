@@ -357,7 +357,7 @@ unmount_loop_auto
     for mode in ['clean', 'reset', 'reset-corrupt', 'reset-mismatch', 'keep', 'keep-612', 'keep-package', 'keep-feed-conflict', 'keep-scan-error',
                  'package-failure', 'owner-failure', 'backup-failure',
                  'reset-full', 'late-full', 'copy-failure', 'backup-verify',
-                 'root-failure', 'fs-failure', 'boot-failure', 'boot-verify-failure', 'delete-failure',
+                 'root-failure', 'fs-failure', 'boot-failure', 'boot-verify-failure', 'boot-term', 'boot-int', 'delete-failure',
                  'restore-failure', 'pending-restore', 'pending-reboot', 'reboot-failure', 'duplicate-root']:
         shutil.rmtree(live_boot, ignore_errors=True)
         live_boot.mkdir()
@@ -445,6 +445,12 @@ cp() {
     if [[ "$mode" == copy-failure && "$2" == */next/factory/rootfs.tar.gz ]]; then return 22; fi
     if [[ "$1" == -R ]]; then
         if [[ "$mode" == boot-failure || "$mode" == restore-failure ]]; then return 18; fi
+        if [[ "$mode" == boot-term || "$mode" == boot-int ]]; then
+            command cp "$@" || return 1
+            local sig=${mode#boot-}
+            kill -"${sig^^}" "$BASHPID"
+            return 0
+        fi
         if [[ "$mode" == boot-verify-failure ]]; then
             command cp "$@"
             echo corrupt >"${@: -1}/zImage"
@@ -607,7 +613,9 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
                 if mode == 'duplicate-root':
                     assert '启动配置指向其他系统分区' in message
                     assert not (stage/'boot-backup/pending').exists()
-                if mode in ['boot-failure', 'boot-verify-failure']:
+                if mode in ['boot-failure', 'boot-verify-failure', 'boot-term', 'boot-int']:
+                    assert (live_boot / 'zImage').read_text() == 'running kernel'
+                    assert 'root=UUID=running-root-uuid' in (live_boot / 'uEnv.txt').read_text()
                     assert '原启动文件已恢复并通过核验' in message
                     assert not (stage / 'boot-backup/pending').exists()
                 elif mode == 'delete-failure':
@@ -651,6 +659,17 @@ main ''' + action + ' keep "$3"; wait "$!"')
         assert job_run('main status').stdout.splitlines()[0] == 'failed', signal
         assert (stage/'state').read_text().strip() == 'failed'
         assert job_run('main check keep; wait "$!"').returncode == 0
+    # SIGKILL cannot run rollback. Keep the marker and warn instead of
+    # reporting a generic failure or authorizing another boot switch.
+    write(stage / "image-cache", "b" * 64 + "\n")
+    write(stage / "check-mode", "keep\n")
+    result = job_run('install() { touch "$stage/boot-backup/pending"; kill -KILL "$BASHPID"; }; '
+                     'main start keep "$3"; wait "$!"')
+    assert result.returncode
+    status = job_run('main status').stdout
+    assert status.startswith('failed\nN1_ERROR: ') and '请保持设备运行' in status, status
+    assert '尚未完成核验' in job_run('main prepare').stderr
+    (stage/'boot-backup/pending').unlink()
     # Parent has exited. The child must still exclude a second caller.
     ready, resume = stage/'ready', stage/'resume'
     result=job_run(r'''
