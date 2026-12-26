@@ -142,6 +142,7 @@ if [[ ${1:-} == --preflight ]]; then
     targets=("$ib"/build_dir/target-*/root-armsr)
     [[ ${#targets[@]} == 1 && -d ${targets[0]} ]]
     tree=${targets[0]}
+    python3 "$project/scripts/runtime_tools.py" "$tree"
     cp -a "$ib/files/etc/n1-build" "$tree/etc/"
 else
     mapfile -t roots < <(find "$manifest_dir" -maxdepth 1 -type f -name '*rootfs.tar.gz' ! -name '*-targz-rootfs.tar.gz')

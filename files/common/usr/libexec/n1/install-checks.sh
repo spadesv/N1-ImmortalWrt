@@ -126,7 +126,13 @@ n1_boot_matches() (
 # overlaps the vendor boot area. Never convert it as a side effect.
 n1_disk_plan() (
     local dev=$1 table names bytes id type i expected
-    local -a mbr ids=()
+    local disk_bytes=$2 sys=${3:-/sys/class/block} disk limit start end count other node
+    local -a mbr ids=() starts ends
+    disk=$sys/${dev##*/}
+    [[ $disk_bytes =~ ^[1-9][0-9]{0,11}$ ]] && ((disk_bytes % 512 == 0)) || exit 1
+    limit=$((disk_bytes / 512))
+    local actual
+    actual=$(cat "$disk/size") && [[ $actual == "$limit" ]] || exit 1
     table=$(lsblk -dnr -o PTTYPE "$dev") || exit 1
     names=$(lsblk -nr -o NAME "$dev") || exit 1
     [[ ${names%%$'\n'*} == "${dev##*/}" ]] || exit 1
@@ -149,6 +155,21 @@ n1_disk_plan() (
             0) [[ ! ${mbr[*]:i:16} =~ [1-9] ]] || exit 1; continue ;;
             5|15|133|238) exit 1 ;;
         esac
+        # DOS LBA fields and sysfs use 512-byte sectors on the validated device.
+        ((mbr[i] == 0 || mbr[i] == 128)) || exit 1
+        start=$((mbr[i+8] | mbr[i+9]<<8 | mbr[i+10]<<16 | mbr[i+11]<<24))
+        count=$((mbr[i+12] | mbr[i+13]<<8 | mbr[i+14]<<16 | mbr[i+15]<<24))
+        end=$((start + count))
+        ((start > 0 && count > 0 && end <= limit)) || exit 1
+        for other in "${ids[@]}"; do
+            ((end <= starts[other] || start >= ends[other])) || exit 1
+        done
+        node=${disk}p$id
+        actual=$(cat "$node/partition") && [[ $actual == "$id" ]] || exit 1
+        actual=$(cat "$node/start") && [[ $actual == "$start" ]] || exit 1
+        actual=$(cat "$node/size") && [[ $actual == "$count" ]] || exit 1
+        starts[id]=$start
+        ends[id]=$end
         ids+=("$id")
     done
     expected=${dev##*/}

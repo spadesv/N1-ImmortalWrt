@@ -283,7 +283,7 @@
   "不支持的引导配置": "Unsupported boot configuration.",
   "厂商引导文件缺失或校验失败，已停止安装。": "The vendor bootloader is missing or invalid. Installation stopped.",
   "厂商引导写入或回读校验失败": "Failed to write or verify the vendor bootloader.",
-  "无法识别 eMMC 分区表或分区编号，已停止安装。": "Unsupported eMMC partition table or partition numbers. Installation stopped.",
+  "eMMC 分区表、分区边界或内核识别结果异常，已停止安装。": "Invalid eMMC partition table, partition boundaries or kernel partition data. Installation stopped.",
   "分区计划写入失败": "Failed to save the partition plan.",
   "配置路径包含符号链接或非目录组件：$name": "A configuration path contains a symbolic link or a non-directory component: $name",
   "配置路径不允许使用符号链接：$name": "A configuration path is a symbolic link: $name",

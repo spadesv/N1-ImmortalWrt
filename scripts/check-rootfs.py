@@ -4,7 +4,6 @@
 """Validate real installed files, proxy contract and runtime maintenance tools."""
 import hashlib
 import json
-import os
 import re
 import shlex
 import sys
@@ -12,6 +11,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 
 from check_carbon_updater import check_carbon_updater
+from runtime_tools import audit_tools
 from network_deps import check_defaults
 from build_metadata import read_settings
 
@@ -127,42 +127,7 @@ preset = (root / 'etc/uci-defaults/zz-spadesv-n1').read_text()
 for option, value in [('flow_offloading', '0'), ('flow_offloading_hw', '0')]:
     assert f"set firewall.@defaults[0].{option}='{value}'" in preset
 
-# Resolve absolute target symlinks against the image, never against the host /.
-def target_file(path):
-    pending = list(path.relative_to(root).parts)
-    current, links = root, 0
-    while pending:
-        part = pending.pop(0)
-        if part in ('', '.'):
-            continue
-        if part == '..':
-            if current != root:
-                current = current.parent
-            continue
-        current = current / part
-        if current.is_symlink():
-            links += 1
-            assert links <= 40, 'Symlink loop'
-            target = Path(os.readlink(current))
-            current = root if target.is_absolute() else current.parent
-            pending = [p for p in target.parts if p != '/'] + pending
-    return current if current.is_file() else None
-
-commands = ['btrfs', 'mkfs.btrfs', 'mkfs.fat', 'mkfs.ext4', 'fatlabel', 'chattr',
-            'pv', 'uuidgen', 'fdisk', 'parted', 'blkid', 'lsblk', 'losetup',
-            'ipcalc.sh', 'realpath', 'mountpoint', 'mount', 'umount', 'tar', 'gzip', 'md5sum', 'sha256sum',
-            'iperf3', 'mtr', 'jsonfilter', 'stat', 'od', 'flock', 'awk', 'grep', 'sed', 'find', 'xargs',
-            'dd', 'sync', 'bash', 'curl', 'poweroff', 'chroot', 'cmp', 'readlink', 'basename',
-            'du', 'getfattr', 'setfattr', 'mktemp', 'ln', 'cp', 'mv', 'rmdir', 'chown', 'chmod']
-runtime_tools = {}
-for command in commands:
-    candidates = [target_file(root / folder / command)
-                  for folder in ('bin', 'sbin', 'usr/bin', 'usr/sbin')]
-    found = next((p for p in candidates if p and p.stat().st_mode & 0o111), None)
-    assert found, f'Missing runtime executable: {command}'
-    runtime_tools[command] = str(found.relative_to(root))
-assert any(target_file(root / folder / 'libz.so.1') for folder in ('lib', 'usr/lib')), \
-    'zlib required by bundled module tools'
+runtime_tools = audit_tools(root)
 world = (root / 'etc/apk/world').read_text().splitlines()
 check_defaults(root)
 # These packages must survive removal of either bundled proxy package.

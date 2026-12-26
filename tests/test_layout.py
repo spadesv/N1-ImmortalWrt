@@ -155,6 +155,56 @@ mkdir() { :; }
         shutil.rmtree(root/'sda/sda3')
         run(True, True, mb=16000)
 
+    def kernel_table(self, disk, entries):
+        root = self.base/'sys'
+        if root.exists():
+            shutil.rmtree(root)
+        (root/disk.name).mkdir(parents=True)
+        (root/disk.name/'size').write_text(str(disk.stat().st_size // 512))
+        for i, (start, count) in entries.items():
+            node = root/f'{disk.name}p{i}'
+            node.mkdir()
+            for key, value in [('partition', i), ('start', start), ('size', count)]:
+                (node/key).write_text(str(value))
+
+    def test_old_boundaries(self):
+        disk = self.base/'mmcblk2'
+        plan = """source "$1"
+lsblk() {
+    if [[ $3 == NAME ]]; then echo mmcblk2; echo mmcblk2p1; echo mmcblk2p3; else echo dos; fi
+}
+n1_disk_plan "$2" 1048576 "$3"
+"""
+        def run(start, count, valid=False, change=None):
+            sector = bytearray(512)
+            sector[510:] = bytes.fromhex('55aa')
+            entries = {1: (start, count), 3: (1, 100)}
+            for i, geometry in entries.items():
+                off = 446 + 16*(i-1)
+                sector[off+4] = 131
+                struct.pack_into('<II', sector, off+8, *geometry)
+            with disk.open('wb') as out:
+                out.write(sector)
+                out.truncate(1048576)
+            self.kernel_table(disk, entries)
+            if change:
+                key, value = change
+                file = self.base/'sys'/key
+                if value is None:
+                    file.unlink()
+                else:
+                    file.write_text(value)
+            proc = subprocess.run(['bash','-c',plan,'fixture',checks,disk,self.base/'sys'],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode == 0, valid, (start,count,change,proc.stderr))
+            self.assertEqual(proc.stdout, 'd\n3\nd\n' if valid else '')
+        run(101,1947,True)
+        for pair in [(2047,2),(0xffffffff,2),(101,0xffffffff),(0,1),(101,0),(100,1)]:
+            run(*pair)
+        for change in [('mmcblk2/size','2049'), ('mmcblk2p1/start','102'), ('mmcblk2p1/size','1946'),
+                       ('mmcblk2p3/partition','2'), ('mmcblk2p3/start',' 1'), ('mmcblk2p3/size',None)]:
+            run(101,1947,change=change)
+
     def test_disk_plan(self):
         disk = self.base/'mmcblk2'
         script = clean(original)
@@ -177,6 +227,7 @@ mkdir() { :; }
             with disk.open('wb') as out:
                 out.write(sector)
                 out.truncate((7456<<20)+512*57)
+            self.kernel_table(disk, {i: (i*65536,65536) for i in ids})
             names = '\n'.join(['mmcblk2'] + [f'mmcblk2p{i}' for i in ids])
             plan = '''set -eo pipefail
 source "$1"
@@ -185,9 +236,9 @@ lsblk() {
     if [[ $3 == NAME ]]; then echo "$mock_names"; else echo "$mock_table"; fi
 }
 EMMC_SIZE=$(stat -c %s "$2")
-n1_disk_plan "$2"
+n1_disk_plan "$2" "$EMMC_SIZE" "$3"
 ''' + layout.emmc() + 'cat <<EOF\n' + commands + '\nEOF\n'
-            proc = subprocess.run(['bash','-c',plan,'fixture',checks,disk], text=True,
+            proc = subprocess.run(['bash','-c',plan,'fixture',checks,disk,self.base/'sys'], text=True,
                                   env=dict(os.environ,mock_table=table,mock_names=names),capture_output=True)
             self.assertEqual(proc.returncode==0,valid,(table,ids,proc.stderr))
             if not valid:

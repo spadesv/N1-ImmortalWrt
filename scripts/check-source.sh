@@ -6,6 +6,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 python3 tests/test_i18n.py
 python3 tests/test_autoload.py
 python3 tests/test_proxy_versions.py
+python3 tests/test_runtime_tools.py
 for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
 for file in config/*.env config/*/build.env; do
     bash -n "$file"

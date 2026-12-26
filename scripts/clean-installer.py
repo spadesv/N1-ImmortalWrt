@@ -61,7 +61,7 @@ if [[ "${N1_WRITE_VENDOR_BOOTLOADER:-0}" == 1 ]]; then
 else
     ANDROID_UBOOT=""
 fi
-n1_disk_plan "$EMMC_DEVPATH" >/tmp/fdisk.script || error_msg "无法识别 eMMC 分区表或分区编号，已停止安装。"
+n1_disk_plan "$EMMC_DEVPATH" "$EMMC_SIZE" >/tmp/fdisk.script || error_msg "eMMC 分区表、分区边界或内核识别结果异常，已停止安装。"
 
 # backup old bootloader
 ''')
