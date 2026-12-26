@@ -150,7 +150,7 @@ def target_file(path):
 
 commands = ['btrfs', 'mkfs.btrfs', 'mkfs.fat', 'mkfs.ext4', 'fatlabel', 'chattr',
             'pv', 'uuidgen', 'fdisk', 'parted', 'blkid', 'lsblk', 'losetup',
-            'ipcalc.sh', 'mount', 'umount', 'tar', 'gzip', 'md5sum', 'sha256sum',
+            'ipcalc.sh', 'realpath', 'mountpoint', 'mount', 'umount', 'tar', 'gzip', 'md5sum', 'sha256sum',
             'iperf3', 'mtr', 'jsonfilter', 'stat', 'od', 'flock', 'awk', 'grep', 'sed', 'find',
             'dd', 'sync', 'bash', 'curl', 'poweroff', 'chroot', 'cmp', 'readlink', 'basename',
             'du', 'getfattr', 'setfattr', 'mktemp', 'ln', 'cp', 'mv', 'rmdir', 'chown', 'chmod']

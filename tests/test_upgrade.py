@@ -36,7 +36,7 @@ def archive(path, files):
             data = content.encode()
             info = tarfile.TarInfo(name)
             info.size = len(data)
-            if name.startswith('etc/init.d/'):
+            if name.startswith('etc/init.d/') or name == 'usr/libexec/n1/boot-confirm':
                 info.mode = 0o755
             stream.addfile(info, io.BytesIO(data))
 
@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory() as temporary:
         write(factory / 'system-files.sha256',
               hashlib.sha256((COMMIT + '\n').encode()).hexdigest() + '  etc/n1-build/source-commit\n')
         write(factory / 'boot-files.sha256',
-              hashlib.sha256(bootfiles['./zImage'].encode()).hexdigest() + '  zImage\n')
+              ''.join(hashlib.sha256(bootfiles['./'+f].encode()).hexdigest()+'  '+f+'\n'
+                      for f in ('zImage','uInitrd','dtb/amlogic/meson-gxl-s905d-phicomm-n1.dtb')))
         update_sums()
         # The mock loop device supplies the filesystem above. Only the image
         # size thresholds are scaled down for exercising real gzip I/O here.
@@ -106,6 +107,8 @@ with tempfile.TemporaryDirectory() as temporary:
     mounts_helper = work / 'mounts.sh'
     mounts_helper.write_text((PROJECT / 'files/common/usr/libexec/n1/mounts.sh').read_text().replace('/proc/self/mountinfo', str(mountinfo)))
     source = source.replace('source /usr/libexec/n1/mounts.sh', 'source "' + str(mounts_helper) + '"')
+    lib = PROJECT/'files/common/usr/libexec/n1'
+    source = source.replace('/usr/libexec/n1/$lib', str(lib/'$lib'))
     source = source.replace('/proc/self/mountinfo', str(mountinfo))
     boot_id = work / 'boot-id'
     boot_id.write_text('boot-id-1\n')
@@ -133,7 +136,7 @@ sed() {
         command sed "$@"
     fi
 }
-stage=$2; upload=$stage/firmware.img.gz; target=fixture; source_root=$4
+stage=$2; shared=$stage; upload=$stage/firmware.img.gz; target=fixture; source_root=$4
 sleep() { :; }
 df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 4194304 0 4194304 0%% /fixture\n'; }
 lsblk() {
@@ -169,6 +172,9 @@ umount() { [[ "$1" == "$stage/"* ]]; }
     check_worker = '''
 layout() { lock=$stage/lock; root=old-root; }
 check_software() { package_count=0; }
+n1_load_engine() { :; }
+n1_upgrade_target_identity() { incoming_revision='r26 · aaaaaaa'; incoming_kernel=6.18.69-flippy-95+; }
+check_build_transition() { :; }
 '''
     interrupted.mkdir()
     for operation in ('prepare','reset yes','start keep'):
@@ -291,8 +297,8 @@ unmount_loop_auto
     live_boot = work / 'live-boot'
     oldroot = work / 'old-root'
     runtime = work / 'runtime-helper'
-    runtime_source = re.sub(r'(?<![\w/])/boot(?=[/;\s"\'])', str(live_boot), source)
-    runtime_source = runtime_source.replace("local image_root='' manifest=/etc", 'local image_root=$source_root manifest=$source_root/etc')
+    runtime_source = re.sub(r'(?<![\w/])/boot(?=[/$;\s"\'])', str(live_boot), source)
+    runtime_source = runtime_source.replace('/etc/n1-build/factory.ref', '$stage/live-ref')
     runtime_source = runtime_source.replace('[[ -s /etc/n1-build/factory.sha256', '[[ -s "$source_root"/etc/n1-build/factory.sha256')
     runtime_source = runtime_source.replace("IP=//p' /etc/n1-build/build.env", "IP=//p' $source_root/etc/n1-build/build.env")
     runtime_source = runtime_source.replace('/sbin/reboot', 'fixture_reboot')
@@ -355,34 +361,35 @@ unmount_loop_auto
     (oldroot / 'etc/init.d/cron').chmod(0o755)
     (oldroot / 'etc/rc.d').mkdir()
     (oldroot / 'etc/rc.d/S50cron').symlink_to('../init.d/cron')
-    base_env = rootfiles[build_env_path]
-    for mode in ['clean', 'reset', 'reset-corrupt', 'reset-mismatch', 'keep', 'keep-612', 'keep-package', 'keep-downgrade', 'keep-feed-conflict', 'keep-scan-error',
-                 'package-failure', 'owner-failure', 'backup-failure',
-                 'reset-full', 'late-full', 'copy-failure', 'backup-verify',
-                 'root-failure', 'fs-failure', 'boot-failure', 'boot-verify-failure', 'boot-term', 'boot-int', 'delete-failure',
-                 'restore-failure', 'pending-restore', 'pending-reboot', 'reboot-failure', 'duplicate-root']:
-        shutil.rmtree(live_boot, ignore_errors=True)
-        live_boot.mkdir()
-        write(live_boot / 'old-boot', 'original')
-        write(live_boot / 'zImage', 'running kernel')
-        write(live_boot / 'uInitrd', 'running ramdisk')
-        old_uuid = 'other-root-uuid' if mode == 'pending-reboot' else 'running-root-uuid'
-        write(live_boot / 'uEnv.txt', f'APPEND=root=UUID={old_uuid} rootfstype=btrfs\n')
-        for name in ['new-root', 'new-boot', 'boot-backup']:
-            shutil.rmtree(stage / name, ignore_errors=True)
-        if mode in ['backup-failure', 'backup-verify', 'reset-full', 'late-full', 'copy-failure']:
-            write(stage / 'boot-backup/boot.tar', 'last backup')
-            (stage / 'factory-3/SHA256SUMS').unlink(missing_ok=True)
-            write(stage / 'factory-3/SHA256SUMS', 'last manifest')
-        if mode == 'pending-restore':
-            write(stage / 'boot-backup/pending', '')
-            write(stage / 'boot-backup/boot.tar', 'existing recovery archive')
-        # Model a same-line rebuild and a 6.18 -> 6.12 switch with distinct payloads.
-        kernel = '6.12.121-flippy-95+o' if mode == 'keep-612' else '6.18.68-flippy-95+'
-        bootfiles['./zImage'] = kernel
-        extra = ' root=UUID=conflict' if mode == 'duplicate-root' else ''
-        bootfiles['./uEnv.txt'] = 'APPEND=root=UUID=old-root rootflags=compress=zstd:1 resume=UUID=other' + extra + '\n'
-        rootfiles[build_env_path] = base_env + f'\nKERNEL_RELEASE={kernel}\n'
+    base_env = re.sub(r'(?m)^(KERNEL_RELEASE|N1_SYSTEM)=.*$', '', rootfiles[build_env_path])
+    rootfiles.update({'etc/n1-build/transaction-abi':'1', 'etc/rc.local.orig':'exit 0',
+                      'etc/rc.d/fixture':'ok','lib/apk/db/installed':'fixture', 'etc/config/network':'config',
+                      'usr/libexec/n1/boot-confirm':'fixture','etc/init.d/n1-boot-confirm':'fixture'})
+    for key, value in rootfiles.items():
+        write(image_root/key, value)
+    (image_root/'etc/init.d/n1-boot-confirm').chmod(0o755)
+    (image_root/'usr/libexec/n1/boot-confirm').chmod(0o755)
+    bootfiles.update({'./emmc_autoscript':'fixture','./emmc_autoscript.cmd':'fixture'})
+    old_uuid='8199710c-577b-4df5-9585-76d5a0ebacf4'
+    new_uuid='c6b23b4a-e64c-4a5e-a84a-042f29edb88e'
+    kernel='6.18.68-flippy-95+'
+    selector=('LINUX=/zImage\nINITRD=/uInitrd\nFDT=/dtb/amlogic/meson-gxl-s905d-phicomm-n1.dtb\n'
+              f'APPEND=root=UUID={old_uuid} rootfstype=btrfs rootflags=compress=zstd:1 resume=UUID=other\n')
+    for mode in ['clean','reset','reset-corrupt','reset-mismatch','keep','keep-package','keep-downgrade',
+                 'keep-feed-conflict','keep-scan-error','package-failure','owner-failure','late-full',
+                 'root-failure','fs-failure','boot-failure','pending-restore','pending-reboot',
+                 'reboot-failure','duplicate-root','kernel-downgrade','copy-failure']:
+        for path in [live_boot,stage/'new-root',stage/'new-boot',stage/'boot-backup',stage/'tx',stage/'store']:
+            shutil.rmtree(path, ignore_errors=True)
+        for key in ['zImage','uInitrd','dtb/amlogic/meson-gxl-s905d-phicomm-n1.dtb',
+                    'boot.ini','boot.cmd','boot.scr','emmc_autoscript','emmc_autoscript.cmd']:
+            write(live_boot/key, 'fixture')
+        write(live_boot/'uEnv.txt',selector if mode!='pending-reboot' else selector.replace(old_uuid,new_uuid))
+        if mode=='pending-restore':
+            write(stage/'boot-backup/pending','')
+        bootfiles['./zImage']=kernel
+        bootfiles['./uEnv.txt']=selector.rstrip()+(' root=UUID=conflict' if mode=='duplicate-root' else '')+'\n'
+        rootfiles[build_env_path]=base_env+f'\nN1_SYSTEM=immortalwrt\nKERNEL_RELEASE={kernel}\n'
         write(image_root / build_env_path, rootfiles[build_env_path])
         reset()
         target_feed = image_root / 'etc/apk/repositories.d/customfeeds.list'
@@ -393,7 +400,7 @@ unmount_loop_auto
         script = mocks.replace('source "$1"', 'source "$5"') + r'''
 inactive=3; disk=fixture; root=old-root; lock=$stage/lock
 mkdir -p "$lock"
-oldroot=$6; mode=$7
+oldroot=$6; mode=$7; fault=$7
 apk() {
     case "$1 $2" in
         'version -c') return 0 ;;
@@ -402,14 +409,44 @@ apk() {
         *) return 1 ;;
     esac
 }
-if [[ "$mode" == reset-full || "$mode" == late-full ]]; then
+if [[ "$mode" == late-full ]]; then
     df() {
         local available=4194304
-        if [[ "$mode" == reset-full || -f "$stage/next/factory/SHA256SUMS" ]]; then available=262144; fi
+        if [[ -f "$stage/incoming-factory/SHA256SUMS" ]]; then available=262144; fi
         printf 'header\nfixture 4194304 1024 %s 1%% /fixture\n' "$available"
     }
 fi
-uuidgen() { echo new-root-uuid; }
+uuidgen() { echo c6b23b4a-e64c-4a5e-a84a-042f29edb88e; }
+active=2
+n1_running_uuid=8199710c-577b-4df5-9585-76d5a0ebacf4
+n1_running_bootid=fc18a512-1a61-41b3-a0d4-c69d799b6147
+n1_running_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+n1_running_revision='r11 · aaaaaaa'
+n1_running_kernel=6.18.68-flippy-95+
+n1_running_release=25.12.2
+blkid() { echo "$n1_running_uuid"; }
+mountpoint() { [[ "$2" == "$stage/new-root" ]]; }
+n1_load_engine
+n1_load_engine() { :; }
+store=$stage/store; tx=$stage/tx
+mkdir -m 700 "$store"
+n1_upgrade_context() { :; }
+n1_upgrade_open_guard() { :; }
+n1_upgrade_close_guard() { :; }
+n1_upgrade_retire_confirmed() { :; }
+n1_upgrade_boot_free() { echo 100000000; }
+n1_upgrade_target_identity() {
+    incoming_revision=$n1_running_revision; incoming_kernel=$n1_running_kernel
+    if [[ "$mode" == kernel-downgrade ]]; then incoming_kernel=6.18.67-flippy-95+; fi
+}
+n1_engine_write_root() {
+    mkdir "$stage/new-root" || return 1
+    echo formatted >>"$stage/calls"
+    [[ "$mode" != root-failure ]] || return 1
+    n1_root_populate "$stage/new-root" "$1" "$3" "$5" "$4" "${prepared_root:-}" "$stage"
+}
+n1_engine_verify_root() { n1_root_verify "$stage/new-root" "$2" "$3"; }
+
 find() {
     if [[ "$mode" == keep-scan-error && "$1" == "$oldroot/etc/config" ]]; then
         printf '%s\0' "$oldroot/etc/config/network"
@@ -429,7 +466,7 @@ btrfs() {
     if [[ "$1 $2" == 'subvolume create' ]]; then mkdir -p "$3";
     elif [[ "$1 $2" == 'subvolume snapshot' ]]; then cp -a "$4" "$5";
     elif [[ "$1" == property ]]; then echo ro=true;
-    elif [[ "$1 $2" == 'device stats' ]]; then [[ "$mode" != fs-failure ]];
+    elif [[ "$1 $2" == 'device stats' ]]; then [[ "$fault" != fs-failure ]];
     else return 90; fi
 }
 fixture_reboot() {
@@ -441,37 +478,10 @@ chroot() {
     : >"$1/var/lock/procd_cron.lock" || return 1
     echo 'cron enable' >>"$stage/calls"
 }
-tar() {
-    if [[ "$mode" == backup-verify && "$1" == -df && "$2" == */next/boot-backup/boot.tar ]]; then return 16; fi
-    if [[ "$mode" == backup-failure && "$1" == -cpf && "$2" == */boot-backup/boot.tar ]]; then return 16; fi
-    if [[ "$mode" == root-failure && "$1" == -xzpf && "$2" == "$payload/rootfs.tar.gz" ]]; then return 17; fi
-    if [[ "$mode" == restore-failure && "$1" == -xpf && "$2" == */boot-backup/boot.tar ]]; then
-        echo 'tar: input/output error' >&2
-        return 19
-    fi
-    command tar "$@"
-}
 cp() {
-    if [[ "$mode" == copy-failure && "$2" == */next/factory/rootfs.tar.gz ]]; then return 22; fi
-    if [[ "$1" == -R ]]; then
-        if [[ "$mode" == boot-failure || "$mode" == restore-failure ]]; then return 18; fi
-        if [[ "$mode" == boot-term || "$mode" == boot-int ]]; then
-            command cp "$@" || return 1
-            local sig=${mode#boot-}
-            kill -"${sig^^}" "$BASHPID"
-            return 0
-        fi
-        if [[ "$mode" == boot-verify-failure ]]; then
-            command cp "$@"
-            echo corrupt >"${@: -1}/zImage"
-            return
-        fi
-    fi
+    if [[ "$fault" == copy-failure && "${@: -1}" == */.incoming.*/rootfs.tar.gz ]]; then return 22; fi
+    if [[ "$fault" == boot-failure && "${@: -1}" == */n1-slots/p3/zImage ]]; then return 19; fi
     command cp "$@"
-}
-rm() {
-    if [[ "$mode" == delete-failure && "${@: -1}" == */live-boot/old-boot ]]; then return 19; fi
-    command rm "$@"
 }
 if [[ "$mode" == package-failure ]]; then
     prepare_software() { die 'package unavailable'; }
@@ -479,6 +489,7 @@ elif [[ "$mode" == keep-package ]]; then
     prepare_software() {
         prepared_root=$stage/prepared-root
         mkdir -p "$prepared_root"/{root,etc,bin,sbin,lib,opt,usr,www}
+        cp -a "$image_root/lib/." "$prepared_root/lib/"
         cp -a "$image_root/etc/." "$prepared_root/etc/"
         cp -a "$image_root/www/." "$prepared_root/www/"
         cp -a "$image_root/usr/." "$prepared_root/usr/"
@@ -493,21 +504,12 @@ rm -f "$stage/error"
 worker_error=$stage/error
 trap finish EXIT
 if [[ "$mode" == reset* ]]; then
-    active=2
-    cp "$source_root/.factory/SHA256SUMS" "$source_root/etc/n1-build/factory.sha256"
-    mkdir -p "$stage/factory-2"
-    rm -f "$stage/factory-2/"*
-    cp "$source_root/.factory/"* "$stage/factory-2/"
-    echo userdata >"$stage/../user-file"
-    if [[ "$mode" == reset-corrupt ]]; then echo broken >>"$stage/factory-2/rootfs.tar.gz"; fi
-    if [[ "$mode" == reset-mismatch ]]; then echo stale >"$source_root/etc/n1-build/factory.sha256"; fi
-    trap - EXIT
-    rmdir "$lock"
-    layout() { :; }
-    main reset yes
-    wait "$!"
-    cat "$stage/upgrade.log" >&2
-    [[ $(cat "$stage/state") == done ]]
+    digest=$(sha256sum "$source_root/.factory/SHA256SUMS" | cut -d' ' -f1)
+    cp -a "$source_root/.factory" "$store/$digest"
+    echo "$digest" > "$stage/live-ref"
+    if [[ "$mode" == reset-corrupt ]]; then echo broken >>"$store/$digest/rootfs.tar.gz"; fi
+    if [[ "$mode" == reset-mismatch ]]; then echo stale >"$stage/live-ref"; fi
+    install clean reset
     exit
 fi
 inspect "$3"
@@ -519,59 +521,28 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
         result = subprocess.run(['bash', '-c', script, 'test', str(helper), str(stage),
                                  checksum(upload), str(image_root), str(runtime), str(oldroot), mode],
                                 capture_output=True, text=True, env=env)
-        if mode.startswith('reset'):
-            assert result.stdout.strip() == default_ip, result.stderr
-            assert (work / 'user-file').read_text() == 'userdata\n'
-        assert not (stage / 'next').exists()
-        if mode in ['backup-failure', 'backup-verify', 'reset-full', 'late-full', 'copy-failure']:
-            assert (stage / 'boot-backup/boot.tar').read_text() == 'last backup'
-            assert (stage / 'factory-3/SHA256SUMS').read_text() == 'last manifest'
-            if mode in ['late-full', 'reset-full']:
-                assert '共享分区空间不足' in (stage / 'error').read_text(), result.stderr
-        if mode in ['reset-full', 'late-full', 'copy-failure', 'backup-verify',
-                    'reset-corrupt', 'reset-mismatch', 'keep-downgrade', 'package-failure', 'owner-failure', 'keep-feed-conflict', 'keep-scan-error', 'backup-failure',
-                    'pending-restore', 'pending-reboot']:
-            assert result.returncode != 0
-            assert not (stage / 'calls').exists(), 'Preflight failure must precede formatting'
-            assert (live_boot / 'old-boot').read_text() == 'original'
-            if mode == 'keep-downgrade':
-                assert '降级' in result.stderr, result.stderr
-            if mode == 'keep-scan-error':
-                assert '配置文件清单读取失败' in result.stderr
-                assert not (stage / 'settings.scan').exists()
-            if mode == 'pending-restore':
-                assert (stage / 'boot-backup/boot.tar').read_text() == 'existing recovery archive'
-                assert '尚未完成核验' in result.stderr
-            if mode == 'pending-reboot':
-                assert '指向其他系统分区' in result.stderr
-            shutil.rmtree(stage / 'lock', ignore_errors=True)
-            continue
-        assert (stage / 'calls').exists(), result.stderr
-        calls = (stage / 'calls').read_text()
-        installed = stage / 'new-root'
-        if mode in ['clean', 'reset', 'keep', 'keep-612', 'keep-package']:
-            assert result.returncode == 0, result.stderr
-            assert (installed / 'etc/n1-build/source-commit').read_text() == COMMIT + '\n'
-            assert (installed / 'etc/n1-build/build-revision').read_text() == 'r11 · aaaaaaa\n'
-            assert (installed / 'etc/n1-build/factory.sha256').read_bytes() == (stage / 'factory-3/SHA256SUMS').read_bytes()
-            if mode == 'reset':
-                assert (stage / 'factory-2/rootfs.tar.gz').samefile(stage / 'factory-3/rootfs.tar.gz')
+        calls=(stage/'calls').read_text() if (stage/'calls').exists() else ''
+        assert (live_boot/'zImage').read_text() == 'fixture'
+        if mode in ('clean','keep','keep-package','reset'):
+            assert result.returncode == 0, (mode,result.stderr)
+            installed=stage/'new-root'
+            assert (stage/'state').read_text().strip() == 'awaiting'
+            assert (stage/'tx/phase').read_text().strip() == 'awaiting-boot-confirmation'
+            assert (stage/'awaiting-uuid').read_text().strip()==new_uuid
+            assert (installed/'etc/n1-build/factory.ref').read_text().strip()==checksum(factory/'SHA256SUMS')
+            assert (installed/'etc/rc.d/S99n1-boot-confirm').is_symlink()
+            assert (installed/'etc/n1-build/source-commit').read_text().strip()==COMMIT
+            assert (installed/build_env_path).read_text()==rootfiles[build_env_path]
+            phases=('preparing','writing','verifying','boot','finishing','rebooting')
+            assert tuple(line.split('] ',1)[1] for line in result.stderr.splitlines()
+                         if re.match(r'^\[\d{4}-',line))[-6:]==phases
             assert 'reboot' in calls
-            phases = ('validating', 'preparing', 'writing', 'verifying', 'boot', 'finishing', 'rebooting')
-            assert tuple(line.split('] ', 1)[1] for line in result.stderr.splitlines()
-                         if re.match(r'^\[\d{4}-', line))[-7:] == phases
-            assert (live_boot / 'boot.ini').read_text() == 'fixture'
-            assert (live_boot / 'zImage').read_text() == kernel
-            assert (installed / build_env_path).read_text() == rootfiles[build_env_path]
-            assert '-t btrfs -o compress=zstd:1 ' in calls
-            assert 'UUID=new-root-uuid / btrfs compress=zstd:1 0 1' in (installed / 'etc/fstab').read_text()
-            assert "option options 'compress=zstd:1'" in (installed / 'etc/config/fstab').read_text()
-            assert 'new-root-uuid' in (installed / 'etc/config/fstab').read_text()
-            assert not (installed / 'etc/modules.d/old-module').exists()
-            assert not (stage / 'boot-backup/pending').exists()
-            with tarfile.open(stage / 'boot-backup/boot.tar') as boot_archive:
-                assert boot_archive.extractfile('./zImage').read() == b'running kernel'
-            assert (live_boot / 'uEnv.txt').read_text() == 'APPEND=root=UUID=new-root-uuid rootflags=compress=zstd:1 resume=UUID=other\n'
+            assert (live_boot/'n1-slots/p3/zImage').read_text()==kernel
+            assert 'LINUX=/n1-slots/p3/zImage' in (live_boot/'uEnv.txt').read_text()
+            assert 'resume=UUID=other' in (live_boot/'uEnv.txt').read_text()
+            assert new_uuid in (installed/'etc/fstab').read_text()
+            assert new_uuid in (installed/'etc/config/fstab').read_text()
+            assert not (installed/'etc/modules.d/old-module').exists()
             if mode.startswith('keep'):
                 assert 'cron enable' in calls
                 assert (installed / 'etc/rc.common').read_text() == 'new service helper\n'
@@ -606,34 +577,20 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
                 assert 'root::' in (installed / 'etc/shadow').read_text()
                 assert (installed / preset_path).is_file(), 'Clean upgrades run the new first-boot preset'
         else:
-            assert result.returncode != 0, mode
+            assert result.returncode != 0, (mode,result.stderr)
+            if mode in ('keep-downgrade','kernel-downgrade'):
+                assert '降级' in result.stderr, result.stderr
+            if mode == 'keep-scan-error':
+                assert '配置文件清单读取失败' in result.stderr
+                assert not (stage/'settings.scan').exists()
             assert 'reboot' not in calls
-            retry = run('layout() { lock=$stage/lock; }; main status')
-            message = (stage / 'error').read_text().strip()
-            assert retry.stdout.splitlines() == ['failed', 'N1_ERROR: ' + message], retry.stdout
-            assert 'tar:' not in retry.stdout
-            if mode == 'restore-failure':
-                assert '恢复未通过核验' in message and 'tar: input/output error' in result.stderr
-                assert (stage / 'boot-backup/pending').is_file()
-                with tarfile.open(stage / 'boot-backup/boot.tar') as boot_archive:
-                    assert boot_archive.extractfile('./old-boot').read() == b'original'
-            elif mode == 'reboot-failure':
-                assert '自动重启失败，请手动重启' in message
-                assert 'root=UUID=new-root-uuid' in (live_boot / 'uEnv.txt').read_text()
-            else:
-                assert (live_boot / 'old-boot').read_text() == 'original'
-                if mode == 'duplicate-root':
-                    assert '启动配置指向其他系统分区' in message
-                    assert not (stage/'boot-backup/pending').exists()
-                if mode in ['boot-failure', 'boot-verify-failure', 'boot-term', 'boot-int']:
-                    assert (live_boot / 'zImage').read_text() == 'running kernel'
-                    assert 'root=UUID=running-root-uuid' in (live_boot / 'uEnv.txt').read_text()
-                    assert '原启动文件已恢复并通过核验' in message
-                    assert not (stage / 'boot-backup/pending').exists()
-                elif mode == 'delete-failure':
-                    assert (stage / 'boot-backup/pending').is_file()
-        shutil.rmtree(stage / 'lock', ignore_errors=True)
+            if mode not in ('reboot-failure','pending-reboot'):
+                assert (live_boot/'uEnv.txt').read_text()==selector, mode
+            if mode not in ('root-failure','fs-failure','reboot-failure','boot-failure'):
+                assert 'formatted' not in calls, mode
 
+        shutil.rmtree(stage / 'lock', ignore_errors=True)
+    (stage/'boot-backup').mkdir(exist_ok=True)
     # Exercise the actual async entry points. No device setup or host mounts.
     job = r'''
 layout() { root=old-root; lock=$stage/lock; }
@@ -680,7 +637,7 @@ main ''' + action + ' keep "$3"; wait "$!"')
     assert result.returncode
     status = job_run('main status').stdout
     assert status.startswith('failed\nN1_ERROR: ') and '请保持设备运行' in status, status
-    assert '尚未完成核验' in job_run('main prepare').stderr
+    assert '尚未完成校验' in job_run('main prepare').stderr
     (stage/'boot-backup/pending').unlink()
     # Parent has exited. The child must still exclude a second caller.
     ready, resume = stage/'ready', stage/'resume'

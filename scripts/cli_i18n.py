@@ -9,7 +9,7 @@ from pathlib import Path
 
 FILES = ('sbin/firstboot', 'usr/sbin/n1-install', 'usr/sbin/openwrt-install-amlogic',
          'usr/sbin/openwrt-backup', 'usr/libexec/n1/backup', 'usr/libexec/n1/upgrade',
-         'usr/libexec/n1/packages.sh')
+         'usr/libexec/n1/packages.sh', 'usr/libexec/n1/upgrade-device.sh')
 HELPER = """n1_text() {
     case "${N1_LANG:-zh-cn}" in
         en|en-*|en_*) printf '%s' "$2" ;;

@@ -79,6 +79,7 @@ jobs:
           python3 tests/test_status.py
           python3 tests/test_factory.py
           python3 tests/test_upgrade.py
+          python3 -m unittest discover -s tests/transactions
           python3 tests/test_packages.py
           python3 tests/test_native_flash.py
           python3 tests/test_backup.py

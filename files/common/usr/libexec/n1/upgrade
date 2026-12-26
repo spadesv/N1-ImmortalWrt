@@ -189,12 +189,11 @@ check_capacity() {
     [[ "$boot_total" =~ ^[0-9]+$ && "$boot_used" =~ ^[0-9]+$ &&
        $targetbytes -gt $((rootbytes+268435456)) && $((boot_total*1024)) -gt $((bootbytes+8388608)) ]] ||
         die '目标分区容量不足'
-    # Reserve space for new BOOT and filesystem overhead. Existing backups
-    # remain in place until their replacements have been verified.
+    # Reserve scratch space for the incoming BOOT and filesystem overhead.
     required=$((bootbytes + 268435456))
     if [[ "$1" != staged ]]; then
         required=$((required + boot_used*1024))
-        # Reset links files already on P4, while upgrade copies from the image.
+        # Reset reuses the verified archive already on P4.
         if [[ "$1" != reset ]]; then
             for name in "${factory_files[@]}"; do
                 size=$(stat -c %s "$payload/$name") || die '无法读取出厂归档大小'
@@ -402,11 +401,12 @@ preserve() {
     [[ $capacity -gt $((bytes+config_bytes+67108864)) ]] || die '软件与配置超过系统分区容量，已停止升级'
 }
 
-clear_boot() (
-    shopt -s nullglob dotglob
-    local path
-    for path in /boot/*; do rm -rf -- "$path" || exit 1; done
-)
+n1_load_engine() {
+    local lib
+    for lib in boot-slots.sh transaction.sh factory-store.sh engine.sh runtime-confirm.sh root-populate.sh device-writer.sh upgrade-device.sh; do
+        source "/usr/libexec/n1/$lib" || die '固件校验失败，请通过 SSH 查看更新日志。'
+    done
+}
 
 valid_boot_root() {
     awk -v expected="root=UUID=$2" '
@@ -421,163 +421,48 @@ valid_boot_root() {
     ' "$1"
 }
 
+# Compare numeric components, including a missing revision suffix as zero.
+check_build_transition() {
+    local current=$1 kernel=$2 target_revision=${incoming_revision%% *}
+    current=${current%% *}
+    local revision_re='^r[1-9][0-9]*(\.[1-9][0-9]*)?$'
+    local kernel_re='^[0-9]+\.[0-9]+\.[0-9]+-flippy-[0-9]+\+o?$'
+    [[ "$current" =~ $revision_re && "$target_revision" =~ $revision_re &&
+       "$kernel" =~ $kernel_re && "$incoming_kernel" =~ $kernel_re ]] ||
+        die '固件版本信息不正确'
+    awk -v old="${current#r}" -v new="${target_revision#r}" \
+        -v running="$kernel" -v incoming="$incoming_kernel" '
+        function at_least(a,b,  x,y,i) {
+            split(a,x,/[^0-9]+/)
+            split(b,y,/[^0-9]+/)
+            for (i=1; i<=4; i++)
+                if (x[i]+0 != y[i]+0) return x[i]+0 > y[i]+0
+            return 1
+        }
+        BEGIN { exit !(at_least(new,old) && at_least(incoming,running)) }
+    ' || die '不支持固件降级，请选择当前版本或较新的维护版本。'
+}
+
 check_running_boot() {
-    local uuid
+    local uuid prefix name
     [[ ! -e "$stage/boot-backup/pending" && ! -L "$stage/boot-backup/pending" ]] ||
-        die '上次启动文件处理尚未完成核验。请保持设备运行，通过 SSH 检查日志。'
-    uuid=$(lsblk -dn -o UUID "$root") || die '无法读取当前系统分区的 UUID'
-    [[ -n "$uuid" && -s /boot/zImage && -s /boot/uInitrd && -s /boot/uEnv.txt ]] ||
-        die '当前启动文件不完整，已停止操作'
-    valid_boot_root /boot/uEnv.txt "$uuid" || die '启动配置指向其他系统分区，请先确认启动状态'
+        die '上次启动文件处理尚未完成校验。请保持设备运行，通过 SSH 检查更新日志。'
+    n1_load_engine
+    uuid=$(blkid -s UUID -o value "$root") || die '无法读取当前系统分区的 UUID。'
+    prefix=$(n1_boot_validate_selector /boot/uEnv.txt "$active" "$uuid" 1) ||
+        die '启动配置指向其他系统分区，请先确认启动状态。'
+    while IFS= read -r name; do
+        [[ -s "/boot$prefix$name" && -f "/boot$prefix$name" && ! -L "/boot$prefix$name" ]] ||
+            die '当前启动文件不完整，已停止更新。'
+    done < <(n1_boot_payload_paths)
 }
 
-# Keep one archive per root slot. Only replace project files for the
-# inactive slot. The running root holds a separate copy of its manifest.
-store_factory() {
-    local dest=$stage/factory-$inactive pending=$stage/next/factory name
-    [[ -d "$payload" && ! -L "$payload" && ! -L "$dest" ]] || die '出厂归档目录无效'
-    mkdir "$pending"
-    for name in "${factory_files[@]}"; do
-        [[ -f "$payload/$name" && ! -L "$payload/$name" ]] || die '出厂归档不完整'
-        [[ ! -L "$dest/$name" && ! -d "$dest/$name" ]] || die '出厂归档路径无效'
-        if [[ "$1" == reset ]]; then
-            ln "$payload/$name" "$pending/$name" || die '无法保存出厂归档'
-        else
-            cp "$payload/$name" "$pending/$name" || die '无法保存出厂归档，请检查共享分区剩余空间'
-        fi
-    done
-    if [[ "$1" != reset ]]; then
-        (cd "$pending"; sha256sum -c SHA256SUMS >&2) || die '出厂归档写入校验失败'
-    fi
-    check_capacity staged
-    mkdir -p "$dest"
-    for name in "${factory_files[@]}"; do
-        [[ "$pending/$name" -ef "$dest/$name" ]] || mv -f "$pending/$name" "$dest/$name"
-    done
-    payload=$dest
-}
-
-reset_payload() {
-    local image_root='' manifest=/etc/n1-build/factory.sha256
-    payload=$stage/factory-$active
-    [[ -s "$manifest" && ! -L "$manifest" ]] || die '当前系统缺少出厂归档校验信息，请使用 U 盘重新安装'
-    [[ ! -L "$payload" && -f "$payload/SHA256SUMS" && ! -L "$payload/SHA256SUMS" ]] ||
-        die '当前系统缺少出厂归档'
-    [[ $(sha256sum <"$manifest") == "$(sha256sum <"$payload/SHA256SUMS")" ]] ||
-        die '出厂归档与当前固件不匹配'
-    validate_payload reset
-}
-
-install() {
-    local keep=$1 expected=$2 mp=$stage/new-root bootbackup=$stage/boot-backup
-    local active_theme root_options=compress=zstd:1
-    [[ "$keep" == keep || "$keep" == clean ]] || die '升级选项不正确'
-    check_running_boot
-    if [[ "$expected" == reset ]]; then
-        [[ "$keep" == clean ]] || die '恢复选项无效'
-        set_phase validating
-        reset_payload
-    else
-        reuse_image "$expected"
-    fi
-    set_phase preparing
-    prepare_software "$keep"
-    [[ "$keep" != keep ]] || preserve
-    check_capacity "$expected"
-    set_phase writing
-    [[ ! -L "$bootbackup" && ! -d "$bootbackup/boot.tar" && ! -d "$bootbackup/root-device" ]] || die '启动备份目录无效'
-    mkdir -p "$bootbackup"
-    local next=$stage/next/boot-backup
-    mkdir "$stage/next" "$next"
-    tar -cpf "$next/boot.tar" -C /boot . || die '创建启动文件备份失败，已停止操作'
-    tar -df "$next/boot.tar" -C /boot . || die '启动文件备份校验失败'
-    echo "$root" >"$next/root-device"
-    # Refuse any nested mount; unmount the one ordinary automount only.
-    local mounts
-    mounts=$(n1_mountpoints "$target") || die '无法核验备用分区挂载状态'
-    if [[ -n "$mounts" ]]; then
-        [[ $(printf '%s\n' "$mounts" | wc -l) == 1 && "$mounts" == /mnt/${disk}p${inactive} ]] || die '备用分区有额外挂载，请先卸载'
-        n1_unmount_device "$target" || die '备用分区卸载失败'
-    fi
-    store_factory "$expected"
-    mv -f "$next/boot.tar" "$bootbackup/boot.tar"
-    mv -f "$next/root-device" "$bootbackup/root-device"
-    mkdir -p "$mp"
-    local uuid
-    uuid=$(uuidgen)
-    mkfs.btrfs -f -U "$uuid" -L "EMMC_ROOTFS$((inactive-1))" -m single "$target"
-    mount -t btrfs -o "$root_options" "$target" "$mp"
-    root_mounted=1
-    btrfs subvolume create "$mp/etc"
-    if [[ -n "$prepared_root" ]]; then
-        (cd "$prepared_root"; tar -cpf - root etc bin sbin lib opt usr www) | tar -xpf - -C "$mp"
-    else
-        tar -xzpf "$payload/rootfs.tar.gz" -C "$mp"
-    fi
-    set_phase verifying
-    (cd "$mp"; sha256sum -c "$payload/system-files.sha256" >&2)
-    mkdir -p "$mp"/{.snapshots,.reserved,boot,dev,mnt,overlay,proc,rom,run,sys,tmp/lock}
-    chmod 1777 "$mp/tmp"
-    ln -s lib "$mp/lib64"; ln -s tmp "$mp/var"
-    [[ -z "$prepared_root" ]] || (cd "$mp"; setfattr --restore="$stage/package-xattrs")
-    [[ ! -f "$mp/etc/rc.local.orig" ]] || cp "$mp/etc/rc.local.orig" "$mp/etc/rc.local"
-    rm -f "$mp/etc/first_run.sh" "$mp/etc/part_size" "$mp/etc/rc.local.orig"
-    cat >"$mp/etc/fstab" <<EOF
-UUID=$uuid / btrfs $root_options 0 1
-LABEL=EMMC_BOOT /boot vfat defaults 0 2
-EOF
-    cat >"$mp/etc/config/fstab" <<EOF
-config global
- option anon_mount '1'
- option auto_mount '1'
- option auto_swap '0'
-config mount
- option target '/rom'
- option uuid '$uuid'
- option fstype 'btrfs'
- option options '$root_options'
- option enabled '1'
-config mount
- option target '/boot'
- option label 'EMMC_BOOT'
- option fstype 'vfat'
- option enabled '1'
-EOF
-    cp "$payload/SHA256SUMS" "$mp/etc/n1-build/factory.sha256"
-    btrfs subvolume snapshot -r "$mp/etc" "$mp/.snapshots/etc-000"
-    [[ $(btrfs property get -ts "$mp/.snapshots/etc-000" ro) == ro=true ]]
-    if [[ "$keep" == keep ]]; then
-        tar -xzpf "$stage/settings.tar.gz" -C "$mp"
-        # The previous project image bundled Argon. Retire that default
-        # without overriding a user who explicitly selected another theme.
-        if [[ -f /etc/n1-build/build.env ]] &&
-           grep -q '^ARGON_VERSION=' /etc/n1-build/build.env; then
-            if [[ -f "$mp/etc/config/luci" ]] &&
-               grep -Fq '/luci-static/argon' "$mp/etc/config/luci"; then
-                active_theme=$(uci -c "$mp/etc/config" -q get luci.main.mediaurlbase)
-                if [[ "$active_theme" == /luci-static/argon ]]; then
-                    uci -c "$mp/etc/config" set luci.main.mediaurlbase=/luci-static/carbon
-                    uci -c "$mp/etc/config" -q delete luci.themes.Argon || true
-                    uci -c "$mp/etc/config" commit luci
-                fi
-            fi
-            rm -f -- "$mp/etc/config/argon"
-        fi
-        awk -F: 'NR==FNR {saved=$0; next} $1=="root" {$0=saved} {print}' "$stage/root.shadow" "$mp/etc/shadow" >"$mp/etc/shadow.new"
-        chmod 600 "$mp/etc/shadow.new"; mv "$mp/etc/shadow.new" "$mp/etc/shadow"
-        rm -f "$mp/etc/uci-defaults/zz-spadesv-n1"
-        n1_restore_services "$mp" "$stage/services.list"
-    fi
-    btrfs subvolume snapshot -r "$mp/etc" "$mp/.snapshots/etc-001"
-    sync
-    btrfs device stats -c "$mp"
-    umount "$mp"
-    root_mounted=0
-    set_phase boot
+prepare_boot() {
+    local uuid=$1
     # Stage and verify the complete boot tree before touching the shared BOOT.
     rm -rf "$stage/new-boot"; mkdir "$stage/new-boot"
     tar -xzpf "$payload/boot.tar.gz" -C "$stage/new-boot"
-    (cd "$stage/new-boot"; sha256sum -c "$payload/boot-files.sha256" >&2)
+    (cd "$stage/new-boot" && sha256sum -c "$payload/boot-files.sha256" >&2)
     local file
     for file in ini cmd scr; do mv "$stage/new-boot/boot-emmc.$file" "$stage/new-boot/boot.$file"; done
     rm -f "$stage/new-boot"/{s905_autoscript*,aml_autoscript*}
@@ -591,45 +476,104 @@ EOF
     local rewrite="s/(^APPEND=|[[:space:]])root=UUID=[^[:space:]]+/\\1root=UUID=$uuid/g"
     sed -i -E "$rewrite" "$stage/new-boot/uEnv.txt"
     [[ ! -f "$stage/new-boot/extlinux/extlinux.conf" ]] || sed -i -E "$rewrite" "$stage/new-boot/extlinux/extlinux.conf"
-    valid_boot_root "$stage/new-boot/uEnv.txt" "$uuid" || die '启动配置指向其他系统分区，请先确认启动状态'
-    (cd "$stage/new-boot"; find . -type f -exec sha256sum {} +) >"$stage/copied-boot.sha256"
-    close_image || die '镜像设备卸载失败，已停止更新启动分区'
-    rm -f "$stage/settings.tar.gz" "$stage/root.shadow"
-    rm -rf "$stage/prepared-root"
-    rm -f "$upload" "$stage/image.img" "$stage/image-cache" "$stage/rootfs.list" "$stage/boot.list"
-    # Record the in-progress switch before touching FAT. A failed restore or
-    # an interruption must not let a retry overwrite the boot backup.
-    : >"$bootbackup/pending"
+    valid_boot_root "$stage/new-boot/uEnv.txt" "$uuid" || die '启动配置指向其他系统分区，请先确认启动状态。'
+    # The incoming boot arguments must agree with the newly written root.
+    for file in "$stage/new-boot/uEnv.txt" "$stage/new-boot/extlinux/extlinux.conf"; do
+        [[ -f "$file" ]] || continue
+        awk '/^[[:space:]]*APPEND[=[:space:]]/ {
+            for (i=1;i<=NF;i++) if ($i ~ /^rootflags=/) {
+                count++; if ($i == "rootflags=compress=zstd:1") valid++
+            }
+        } END {exit !(count == 1 && valid == 1)}' "$file" || die '启动压缩参数与系统分区不一致。'
+    done
+}
+
+# Preserve only the six verified factory files from the read-only loop image.
+# Release the expanded disk before allocating the package preparation tree.
+stage_incoming_payload() {
+    local source=$payload dest=$stage/incoming-factory
+    n1_factory_stage "$source" "$dest" 268435456 ||
+        die '共享分区空间不足或出厂文件校验失败。'
+    close_image || die '镜像设备卸载失败，已停止更新启动分区。'
+    stage_idle || die '更新临时文件清理失败，请通过 SSH 查看更新日志。'
+    rm -f -- "$stage/image.img" "$stage/image-cache" "$stage/apk-state"
     sync
-    # A worker-only signal can arrive while cp is still running. Wait for
-    # the writer, then roll back before allowing the worker to exit.
-    local interrupted=0 verified=0
-    trap 'interrupted=1' TERM INT
-    if clear_boot && (( !interrupted )) &&
-       cp -R "$stage/new-boot/." /boot/ && (( !interrupted )) && sync &&
-       (cd /boot && sha256sum -c "$stage/copied-boot.sha256" >&2); then
-        verified=1
-    fi
-    # Finish rollback or commit without interrupting the recovery commands.
-    trap '' TERM INT
-    if (( interrupted || !verified )); then
-        if clear_boot && tar -xpf "$bootbackup/boot.tar" -C /boot && sync &&
-           tar -df "$bootbackup/boot.tar" -C /boot &&
-           rm -f "$bootbackup/pending"; then
-            die '启动文件更新失败，原启动文件已恢复并通过核验'
+    payload=$dest
+}
+
+install() {
+    local keep=$1 expected=$2 operation=upgrade
+    [[ "$keep" == keep || "$keep" == clean ]] || die '升级选项不正确'
+    check_running_boot
+    n1_upgrade_context
+    if [[ "$expected" == reset ]]; then
+        operation=reset
+        [[ "$keep" == clean ]] || die '升级选项不正确'
+        set_phase validating
+        payload=$(n1_engine_resolve "$store" /etc/n1-build/factory.ref "$n1_running_commit" \
+            "$n1_running_revision" "$n1_running_kernel" "$n1_running_release") ||
+            die '出厂文件不完整。'
+        commit=$n1_running_commit
+        version=$n1_running_release
+        incoming_revision=$n1_running_revision
+        incoming_kernel=$n1_running_kernel
+        prepared_root=''
+        rootbytes=$(tar -tvzf "$payload/rootfs.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
+        bootbytes=$(tar -tvzf "$payload/boot.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
+        check_capacity reset
+    else
+        reuse_image "$expected"
+        # A future target must understand the persistent transaction it boots.
+        n1_upgrade_target_identity
+        check_build_transition "$n1_running_revision" "$n1_running_kernel"
+        set_phase preparing
+        prepare_software "$keep"
+        if [[ "$keep" == keep ]]; then
+            preserve
+            # Without extra packages the factory archive alone is the root
+            # writer input; the temporary config comparison tree is no longer needed.
+            [[ -n "$prepared_root" ]] || rm -rf -- "$stage/prepared-root"
         fi
-        die '启动文件恢复未通过核验，已保留备份。请保持设备运行，通过 SSH 检查日志。'
+        stage_incoming_payload
     fi
-    rm -f "$bootbackup/pending" || die '启动文件已写入，但无法保存操作状态。请通过 SSH 查看日志。'
-    trap 'exit 143' TERM
-    trap 'exit 130' INT
+    local uuid
+    uuid=$(uuidgen)
+    n1_tx_uuid "$uuid" || die '固件版本信息不正确'
+    if [[ "$operation" == reset ]]; then set_phase preparing; fi
+    prepare_boot "$uuid"
+    n1_upgrade_open_guard
+    n1_upgrade_retire_confirmed
+    n1_engine_begin "$tx" /boot "$stage/new-boot" "$store" "$payload" \
+        "$active" "$inactive" "$n1_running_uuid" "$uuid" "$(n1_upgrade_boot_free)" \
+        "$commit" "$incoming_revision" "$incoming_kernel" "$n1_running_bootid" \
+        "$operation" "$keep" "$version" 268435456 /etc/n1-build/factory.ref ||
+        die '固件写入准备失败，请通过 SSH 查看更新日志。'
+    # The engine has published and verified its own persistent archive and
+    # recorded the transaction. The scratch copy is no longer needed.
+    rm -rf -- "$stage/incoming-factory"
+    set_phase writing
+    n1_engine_write "$tx" "$store" ||
+        die '备用系统分区写入失败，请通过 SSH 查看更新日志。'
+    set_phase verifying
+    close_image || die '镜像设备卸载失败，已停止更新启动分区。'
+    # Release large scratch allocations only after the engine owns its archive.
+    rm -f "$stage/settings.tar.gz" "$stage/root.shadow" "$stage/package-xattrs" "$stage/services.list"
+    rm -rf "$stage/prepared-root"
+    rm -f "$upload" "$stage/image.img" "$stage/image-cache" "$stage/apk-state" "$stage/rootfs.list" "$stage/boot.list"
+    set_phase boot
+    n1_engine_switch "$tx" /boot "$stage/new-boot" "$store" "$(n1_upgrade_boot_free)" ||
+        die '启动文件处理失败，请通过 SSH 查看更新日志。'
+    rm -rf -- "$stage/new-boot"
     set_phase finishing
-    rm -rf "$stage/new-boot" || echo '启动临时目录清理失败' >&2
+    n1_upgrade_close_guard || die '更新临时文件清理失败，请通过 SSH 查看更新日志。'
     sync
     set_phase rebooting
+    # Do not claim completion before the new kernel confirms its own boot.
+    printf '%s\n' "$uuid" >"$stage/awaiting-uuid"
+    echo awaiting >"$stage/state"
+    sync
     sleep 3
-    /sbin/reboot || die '系统已写入，自动重启失败，请手动重启。'
-    echo done >"$stage/state"
+    /sbin/reboot || die '新固件已写入，自动重启失败，请手动重启。'
 }
 
 record_failure() {
@@ -687,11 +631,12 @@ finish() {
     close_image || cleanup_ok=0
     # Also catch an interrupted mount/losetup before its shell variable was set.
     stage_idle || cleanup_ok=0
+    if [[ $cleanup_ok == 1 && ${upgrade_guard_owned:-0} == 1 ]]; then n1_upgrade_close_guard || cleanup_ok=0; fi
     if [[ $cleanup_ok == 1 ]]; then
         if [[ $result != 0 || ${retain_image:-0} != 1 ]]; then
             rm -f -- "$stage/image.img" "$stage/image-cache" || cleanup_ok=0
         fi
-        rm -rf -- "$stage/prepared-root" "$stage/new-boot" "$stage/next" || cleanup_ok=0
+        rm -rf -- "$stage/incoming-factory" "$stage/prepared-root" "$stage/new-boot" "$stage/next" || cleanup_ok=0
         rm -f -- "$stage/settings.tar.gz" "$stage/root.shadow" "$stage/settings.scan" || cleanup_ok=0
     fi
     if [[ $cleanup_ok != 1 ]]; then
@@ -715,6 +660,9 @@ check_image() {
     else
         inspect
     fi
+    n1_load_engine
+    n1_upgrade_target_identity
+    check_build_transition "$(cat /etc/n1-build/build-revision)" "$(uname -r)"
     check_software "$keep"
     local default_ip=''
     if [[ "$keep" == clean ]]; then
@@ -744,7 +692,7 @@ run_worker() {
     local old_root=$root old_stage=$stage
     (layout "$1"; [[ "$root" == "$old_root" && "$stage" == "$old_stage" &&
         "$(stat -c '%d:%i' "$stage")" == "$stage_id" ]])
-    rm -rf "$stage/prepared-root" "$stage/next"
+    rm -rf "$stage/incoming-factory" "$stage/prepared-root" "$stage/next"
     if [[ "$1" == check ]]; then
         check_image "$2" "$3"
     else
@@ -760,6 +708,12 @@ main() {
         flock -n 9 || die '系统维护任务正在进行，请稍后再试'
         [[ ! -e "$lock" && ! -L "$lock" ]] || die '系统维护任务正在进行，请稍后再试'
         [[ ! -e /.reserved/.n1-restore && ! -L /.reserved/.n1-restore ]] || die '配置恢复未完成。请勿重启设备，请检查 /.reserved/.n1-restore。'
+        if [[ -e "$shared/.n1-transactions/current" || -L "$shared/.n1-transactions/current" ]]; then
+            local pending=$shared/.n1-transactions/current
+            [[ -d "$pending" && ! -L "$pending" && -f "$pending/phase" && ! -L "$pending/phase" &&
+               $(cat "$pending/phase") =~ ^(confirmed|preparing)$ ]] ||
+                die '上次启动文件处理尚未完成校验。请保持设备运行，通过 SSH 检查更新日志。'
+        fi
         stage_id=$(stat -c '%d:%i' "$stage")
         stage_idle || { hold_upgrade; exit 1; }
     fi
@@ -783,7 +737,7 @@ main() {
             if [[ "$action" == reset ]]; then
                 [[ "$keep" == yes && $# == 2 ]] || die '请确认是否恢复出厂设置'
                 check_running_boot
-                [[ -s /etc/n1-build/factory.sha256 && -d "$stage/factory-$active" ]] ||
+                [[ -s /etc/n1-build/factory.ref || ( -s /etc/n1-build/factory.sha256 && -d "$stage/factory-$active" ) ]] ||
                     die '当前系统缺少出厂归档，请使用 U 盘重新安装'
                 local address
                 address=$(sed -n 's/^N1_DEFAULT_LAN_IP=//p' /etc/n1-build/build.env)
@@ -831,6 +785,7 @@ main() {
                     state=checking
                 fi
             fi
+            if [[ "$state" == awaiting ]]; then echo running; echo rebooting; return 0; fi
             echo "$state"
             case "$state" in
                 checked) cat "$stage/info" ;;

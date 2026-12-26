@@ -13,4 +13,15 @@ if [ -r /var/lock/n1-install/target ]; then
     unset n1_install_target
 fi
 
+# Upgrade owns only its inactive partition, not the disk or active mounts.
+if [ -r /var/lock/n1-upgrade.target ]; then
+    n1_upgrade_target="$(cat /var/lock/n1-upgrade.target)"
+    case "$n1_upgrade_target" in
+        mmcblk[0-9]*p[23])
+            [ "$DEVNAME" != "$n1_upgrade_target" ] || return 0
+            ;;
+    esac
+    unset n1_upgrade_target
+fi
+
 [ "$ACTION" = add -o "$ACTION" = remove ] && /sbin/block hotplug

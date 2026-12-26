@@ -21,9 +21,11 @@ unzip
 bash
 jsonfilter
 coreutils-stat
+coreutils-realpath
 coreutils-od
 attr
 block-mount
+mount-utils
 btrfs-progs
 e2fsprogs
 chattr

@@ -142,7 +142,7 @@ for mode in (0, 1):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         for name in ('usr/sbin/n1-install', 'usr/libexec/n1/backup', 'usr/libexec/n1/upgrade',
-                     'usr/libexec/n1/packages.sh'):
+                     'usr/libexec/n1/upgrade-device.sh','usr/libexec/n1/packages.sh'):
             write(root / name, (project / 'files/common' / name).read_bytes())
         write(root / 'etc/config/homeproxy', b'fixture\n')
         write(root / 'etc/n1-build/fixture', b'')

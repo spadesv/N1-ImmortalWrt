@@ -80,14 +80,63 @@ mount -t btrfs "$shared" "$live/stage"
 mkfs.vfat -F32 -n EMMC_BOOT "$boot"
 mount -t vfat "$boot" "$live/boot"
 mkfs.btrfs -q -m single "$a"
-tar --no-same-owner --no-same-permissions -xzf "$work/image/.factory/boot.tar.gz" -C "$live/boot" ./zImage ./uInitrd ./uEnv.txt
+tar --no-same-owner --no-same-permissions -xzf "$work/image/.factory/boot.tar.gz" -C "$live/boot"
+for ext in ini cmd scr; do mv "$live/boot/boot-emmc.$ext" "$live/boot/boot.$ext"; done
+if [[ $(cat "$work/image/.factory/boot-mode") == 1 ]]; then
+    cp "$live/boot/u-boot.ext" "$live/boot/u-boot.emmc"
+fi
 sed -i -E "s/root=UUID=[^[:space:]]+/root=UUID=$(blkid -s UUID -o value "$a")/" "$live/boot/uEnv.txt"
 # Use the packaged functions, without the CLI entry point or device reboot.
 sed -e '/^main "\$@"/d' -e 's|/sbin/reboot|:|g' "$live/usr/libexec/n1/upgrade" > "$live/test-upgrade"
 run_inside() {
     env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C chroot "$live" /bin/bash -seu -- "$@"
 }
-run_inside "$a" "$b" <<'ARM'
+# Only emulate hardware identity and the reboot. All target writes go to
+# the two disposable loops, with the real transaction and partition writer.
+cat >"$live/fixture/slots" <<'ARM'
+stage=/stage/.n1-upgrade
+shared=/stage
+mkdir -p "$stage"
+stage_id=$(stat -c '%d:%i' "$stage")
+upload=$stage/firmware.img.gz
+root=$1
+target=$2
+active=$3
+inactive=$((5-active))
+disk=test
+[[ "$root" =~ ^/dev/loop[0-9]+$ && "$target" =~ ^/dev/loop[0-9]+$ && "$root" != "$target" ]]
+n1_load_engine
+n1_load_engine() { :; }
+n1_runtime_observe() {
+    n1_running_root=$root
+    n1_running_slot=$active
+    n1_shared=$shared
+    n1_running_uuid=$(blkid -s UUID -o value "$root")
+    n1_running_commit=$(cat /etc/n1-build/source-commit)
+    n1_running_revision=$(cat /etc/n1-build/build-revision)
+    n1_running_kernel=$(sed -n 's/^KERNEL_RELEASE=//p' /etc/n1-build/build.env)
+    n1_running_release=$(sed -n "s/^DISTRIB_RELEASE='\([0-9.]*\)'$/\1/p" /etc/openwrt_release)
+    n1_running_bootid=$fixture_bootid
+}
+n1_upgrade_open_guard() { [[ "$root" != "$target" ]]; }
+n1_device_guard() {
+    [[ "$1" == "$target" && "$1" != "$root" && "$2" == "$inactive" && "$3" == "$stage/new-root" ]] &&
+    [[ $(blkid -s UUID -o value "$root") == "$n1_running_uuid" ]] &&
+    n1_boot_validate_selector /boot/uEnv.txt "$active" "$n1_running_uuid" 1 >/dev/null
+}
+n1_tx_runtime_ready() { :; }
+fixture_bootid=$(cat /proc/sys/kernel/random/uuid)
+if [[ -e "$stage/awaiting-uuid" ]]; then
+    n1_runtime_observe
+    tx=$shared/.n1-transactions/current
+    store=$shared/.n1-factory
+    [[ $(cat "$tx/phase") == awaiting-boot-confirmation ]]
+    n1_runtime_confirm_transaction "$tx" /boot "$store" /etc
+    n1_runtime_finish_status "$stage" "$n1_running_uuid" awaiting-boot-confirmation
+    [[ $(cat "$stage/state") == done && $(cat "$tx/phase") == confirmed ]]
+fi
+ARM
+run_inside "$a" "$b" 2 <<'ARM'
 source /test-upgrade
 trap 'echo "ARM64 test failed: $BASH_COMMAND (line $LINENO)" >&2' ERR
 source /usr/libexec/n1/packages.sh
@@ -105,12 +154,7 @@ apk --root "$prepared_root" --no-network info -e extra-app
 apk --root "$prepared_root" --no-network info -e extra-dep
 cd /
 echo 'Checking upgrade with HomeProxy settings'
-stage=/stage
-upload=/stage/firmware.img.gz
-root=$1
-target=$2
-active=2
-inactive=3
+source /fixture/slots
 mkdir -p /etc/homeproxy/rules
 echo keep > /etc/homeproxy/rules/n1-test
 chmod 600 /etc/homeproxy/rules/n1-test
@@ -119,9 +163,12 @@ reuse_image() {
     image_root=/image
     payload=/image/.factory
     validate_payload
+    n1_upgrade_target_identity
 }
+# The bind mount is owned by the test harness for the entire run.
+close_image() { image_root=''; }
 install keep fixture
-[[ $(cat /stage/state) == done ]]
+[[ $(cat "$stage/state") == awaiting ]]
 ARM
 check_slot() {
     mount -t btrfs -o ro "$1" "$work/result"
@@ -129,32 +176,35 @@ check_slot() {
     uuid=$(blkid -s UUID -o value "$1")
     grep -F "root=UUID=$uuid" "$live/boot/uEnv.txt"
     grep -Fx "UUID=$uuid / btrfs compress=zstd:1 0 1" "$work/result/etc/fstab"
-    cmp "$work/result/etc/n1-build/factory.sha256" "$work/image/.factory/SHA256SUMS"
+    local ref
+    ref=$(cat "$work/result/etc/n1-build/factory.ref")
+    [[ "$ref" == "$(sha256sum "$work/image/.factory/SHA256SUMS" | cut -d' ' -f1)" ]]
+    cmp "$live/stage/.n1-factory/$ref/SHA256SUMS" "$work/image/.factory/SHA256SUMS"
+    [[ $(readlink "$work/result/etc/rc.d/S99n1-boot-confirm") == ../init.d/n1-boot-confirm ]]
+    grep -Fx "LINUX=/n1-slots/p$2/zImage" "$live/boot/uEnv.txt"
     [[ $(btrfs property get -ts "$work/result/.snapshots/etc-001" ro) == ro=true ]]
-    [[ ! -e "$live/stage/boot-backup/pending" ]]
+    [[ ! -e "$live/stage/.n1-upgrade/boot-backup/pending" ]]
 }
-check_slot "$b"
+check_slot "$b" 3
 sample=etc/homeproxy/rules/n1-test
 [[ $(cat "$work/result/$sample") == keep && $(stat -c %a "$work/result/$sample") == 600 ]]
-cp "$work/result/etc/n1-build/factory.sha256" "$live/etc/n1-build/"
+cp "$work/result/etc/n1-build/factory.ref" "$live/etc/n1-build/"
 umount "$work/result"
-# install runs without the device worker's EXIT trap. Both staging
-# directories must have been emptied by the two successful moves.
-rmdir "$live/stage/next/boot-backup" "$live/stage/next/factory" "$live/stage/next"
-run_inside "$b" "$a" <<'ARM'
+run_inside "$b" "$a" 3 <<'ARM'
 source /test-upgrade
 trap 'echo "ARM64 test failed: $BASH_COMMAND (line $LINENO)" >&2' ERR
 echo 'Checking factory reset from the retained archive'
-stage=/stage
-upload=/stage/firmware.img.gz
-root=$1
-target=$2
-active=3
-inactive=2
+source /fixture/slots
 install clean reset
-[[ $(cat /stage/state) == done ]]
+[[ $(cat "$stage/state") == awaiting ]]
 ARM
-check_slot "$a"
+check_slot "$a" 2
 [[ ! -e "$work/result/$sample" && -f "$work/result/etc/uci-defaults/zz-spadesv-n1" ]]
-[[ "$live/stage/factory-2/rootfs.tar.gz" -ef "$live/stage/factory-3/rootfs.tar.gz" ]]
-echo 'ARM64 package migration, Btrfs upgrade, FAT32 boot switch and reset passed.'
+cmp "$work/result/etc/n1-build/factory.ref" "$live/etc/n1-build/factory.ref"
+[[ $(find "$live/stage/.n1-factory" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]]
+run_inside "$a" "$b" 2 <<'ARM'
+source /test-upgrade
+source /fixture/slots
+[[ $(cat "$stage/state") == done ]]
+ARM
+echo 'ARM64 package migration, Btrfs upgrade, FAT32 boot switch, modeled boot confirmation and reset passed.'

@@ -14,6 +14,14 @@ root=$(awk '$2 == "/" {print $1; exit}' /proc/mounts)
 case "$root" in
     /dev/mmcblk[0-9]*p[23])
         disk=${root#/dev/}
+        tx=/mnt/${disk%p?}p4/.n1-transactions/current
+        if [ -e "$tx" ] || [ -L "$tx" ]; then
+            [ -d "$tx" ] && [ ! -L "$tx" ] && [ -f "$tx/phase" ] && [ ! -L "$tx/phase" ] || exit 76
+            case "$(cat "$tx/phase")" in
+                confirmed|preparing) ;;
+                *) exit 76 ;;
+            esac
+        fi
         pending=/mnt/${disk%p?}p4/.n1-upgrade/boot-backup/pending
         [ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 76
         ;;

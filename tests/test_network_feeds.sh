@@ -33,7 +33,7 @@ for app in luci-proto-wireguard luci-app-dae luci-app-daed dockerd luci-app-dock
     "${apk[@]}" --repositories-file "$work/runtime.list" add --usermode --simulate --no-scripts "$app" || status=1
 done
 # Keep target CLI tests independent of the add-on dependency check.
-"${apk[@]}" --repositories-file "$work/runtime.list" add --usermode --no-scripts uci jsonfilter
+"${apk[@]}" --repositories-file "$work/runtime.list" add --usermode --no-scripts uci jsonfilter coreutils-realpath mount-utils
 N1_JSONFILTER_ROOT="$work/root" python3 tests/test_packages_real.py "$ib/staging_dir/host/bin/apk"
 N1_UCI_ROOT="$work/root" python3 tests/test_network_sync.py
 exit "$status"

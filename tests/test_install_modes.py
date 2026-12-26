@@ -113,6 +113,12 @@ class FactoryInstall(unittest.TestCase):
                 marker.touch()
                 run(76)
                 marker.unlink()
+            phase=base/'mmcblk2p4/.n1-transactions/current/phase'
+            phase.parent.mkdir(parents=True)
+            for value in ('switching','awaiting-boot-confirmation','unknown'):
+                phase.write_text(value)
+                run(76)
+            phase.write_text('confirmed')
             run(1, 1)
             run(0)
             mounts.write_text('/dev/sda2 / btrfs rw 0 0\n')
@@ -259,6 +265,7 @@ uname() { echo 6.18.69-flippy-95+; }
             (build/'build-revision').write_text('r26 · aaaaaaa')
             (build/'identity.json').write_text('{}')
             (build/'upgrade-abi').write_text('1')
+            (build/'transaction-abi').write_text('1')
             (build/'build.env').write_text('N1_SYSTEM=immortalwrt\nKERNEL_RELEASE=6.18.69-flippy-95+\n')
             with tarfile.open(base/'rootfs.tar.gz', 'w:gz') as tar:
                 tar.add(live/'etc', arcname='etc')
@@ -304,7 +311,7 @@ uname() { echo 6.18.69-flippy-95+; }
 
     def test_shared_factory_store(self):
         cleaned = module.clean(source)
-        start = cleaned.index('store=/mnt/${EMMC_NAME}p4/.n1-upgrade')
+        start = cleaned.index('store=/mnt/${EMMC_NAME}p4/.n1-factory')
         block = cleaned[start:cleaned.index('sync || error_msg "最终写入同步失败"', start)]
         with tempfile.TemporaryDirectory() as tmp:
             shared = Path(tmp) / 'shared'
@@ -318,7 +325,7 @@ uname() { echo 6.18.69-flippy-95+; }
             block = block.replace('/mnt/${EMMC_NAME}p4', str(shared)).replace('/.factory/', tmp + '/')
             digest = hashlib.sha256((Path(tmp)/'SHA256SUMS').read_bytes()).hexdigest()
             subprocess.run(['bash', '-ec', block], check=True, env=dict(os.environ, n1_digest=digest))
-            self.assertEqual((shared / '.n1-upgrade/factory-2/rootfs.tar.gz').read_text(), 'rootfs.tar.gz')
+            self.assertEqual((shared / '.n1-factory' / digest / 'rootfs.tar.gz').read_text(), 'rootfs.tar.gz')
             self.assertEqual((shared / 'user-file').read_text(), 'keep')
 
     def test_factory_extraction(self):
@@ -347,7 +354,7 @@ uname() { echo 6.18.69-flippy-95+; }
             checks.write_text(hashlib.sha256((factory/'usr/factory-file').read_bytes()).hexdigest()+'  usr/factory-file\n')
             block=block.replace('/.factory/system-files.sha256',str(checks))
             (target/'etc/n1-build').mkdir(parents=True)
-            block=block.replace('/.factory/SHA256SUMS',str(checks))
+            block='n1_digest='+hashlib.sha256(checks.read_bytes()).hexdigest()+'\n'+block
             subprocess.run(['bash','-e','-o','pipefail','-c',
                 'error_msg() { echo "$*" >&2; exit 1; };\n'+block],cwd=target,check=True,stdout=subprocess.DEVNULL)
             self.assertEqual((target/'etc/shadow').read_text().split(':')[1],'')

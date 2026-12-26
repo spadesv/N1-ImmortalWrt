@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Confirm only the new running slot; never select a boot target here.
+set -Eeuo pipefail
+umask 077
+cd /
+source /usr/libexec/n1/boot-slots.sh
+source /usr/libexec/n1/transaction.sh
+source /usr/libexec/n1/factory-store.sh
+source /usr/libexec/n1/engine.sh
+source /usr/libexec/n1/runtime-confirm.sh
+source /usr/libexec/n1/device-writer.sh
+# USB boots are deliberately outside the eMMC confirmation contract.
+root=$(awk '$2=="/" {print $1}' /proc/mounts)
+[[ "$root" =~ ^/dev/mmcblk[0-9]+p[23]$ ]] || exit 0
+mkdir -p /var/lock
+for ((attempt=1; attempt<=30; attempt++)); do
+    if (
+        # Same lock as the upgrade worker, never a second independent lock.
+        exec 9>>/var/lock/n1-upgrade.guard
+        flock -n 9 || exit 75
+        [[ ! -e /var/lock/n1-upgrade && ! -L /var/lock/n1-upgrade ]] || exit 75
+        n1_runtime_observe /proc/mounts /sys/block /etc /proc/sys/kernel/random/boot_id /proc/device-tree/model || exit 75
+        tx=$n1_shared/.n1-transactions/current
+        [[ ! -L "$n1_shared" && ! -L "$n1_shared/.n1-transactions" && ! -L "$n1_shared/.n1-upgrade" ]] || exit 1
+        [[ -e "$tx" || -L "$tx" ]] || exit 0
+        n1_runtime_health /etc || exit 75
+        [[ -d "$tx" && ! -L "$tx" ]] && n1_tx_file "$tx/phase" || exit 75
+        previous=$(cat "$tx/phase") || exit 75
+        n1_runtime_confirm_transaction "$tx" /boot "$n1_shared/.n1-factory" /etc || exit 75
+        n1_runtime_finish_status "$n1_shared/.n1-upgrade" "$n1_running_uuid" "$previous" || exit 75
+        if [[ "$previous" != confirmed ]]; then
+            n1_runtime_prune "$tx" "$n1_shared/.n1-factory" /etc || logger -t n1-boot-confirm "Factory archive cleanup deferred."
+        fi
+    ); then
+        exit 0
+    else
+        rc=$?
+        [[ $rc == 75 ]] || exit "$rc"
+    fi
+    sleep 2
+done
+logger -t n1-boot-confirm 'Boot confirmation incomplete; transaction retained.'
+exit 1

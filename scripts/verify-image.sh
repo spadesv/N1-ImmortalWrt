@@ -151,6 +151,12 @@ for file in "etc/init.d/$PROXY_SERVICE" www/cgi-bin/luci etc/uci-defaults/zz-spa
 done
 cmp "$project/files/common/etc/hotplug.d/block/10-mount" "$root/etc/hotplug.d/block/10-mount"
 [[ $(cat "$root/etc/n1-build/upgrade-abi") == 1 ]]
+[[ $(cat "$root/etc/n1-build/transaction-abi") == 1 ]]
+[[ $(readlink "$root/etc/rc.d/S99n1-boot-confirm") == ../init.d/n1-boot-confirm ]]
+[[ -x "$root/etc/init.d/n1-boot-confirm" && -x "$root/usr/libexec/n1/boot-confirm" ]]
+for lib in boot-slots transaction engine factory-store runtime-confirm device-writer root-populate upgrade-device; do
+    bash -n "$root/usr/libexec/n1/$lib.sh"
+done
 cmp "$project/files/common/etc/n1-build/identity.json" "$root/etc/n1-build/identity.json"
 cmp "$project/NOTICE" "$root/usr/share/n1/NOTICE"
 [[ ! -e "$root/usr/sbin/openwrt-update-amlogic" && ! -e "$root/usr/sbin/openwrt-ddbr" ]]

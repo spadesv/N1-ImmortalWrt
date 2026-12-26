@@ -116,8 +116,12 @@ for name in ['etc/rc.local', 'etc/rc.local.orig']:
 /usr/libexec/platform/packet-steering.sh >/dev/null 2>&1
 '''
     rc.write_text(s.replace('exit 0', tail + 'exit 0'))
+(root / 'etc/n1-build/transaction-abi').write_text('1\n')
 rcd = root / 'etc/rc.d'
 rcd.mkdir(exist_ok=True)
+confirm = rcd / 'S99n1-boot-confirm'
+confirm.unlink(missing_ok=True)
+confirm.symlink_to('../init.d/n1-boot-confirm')
 for name in ['S18n1-hardware', 'K89n1-hardware']:
     f = rcd / name
     f.unlink(missing_ok=True)

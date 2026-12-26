@@ -30,14 +30,14 @@ n1_factory_verify() (
     local build="$live/etc/n1-build"
     n1_factory_hashes "$dir" || exit 1
     [[ $(cat "$build/source-commit") =~ ^[a-f0-9]{40}$ &&
-       -s "$build/build-revision" && $(cat "$build/upgrade-abi") == 1 &&
+       -s "$build/build-revision" && $(cat "$build/upgrade-abi") == 1 && $(cat "$build/transaction-abi") == 1 &&
        $(grep '^N1_SYSTEM=' "$build/build.env") == N1_SYSTEM=immortalwrt &&
        $(grep '^KERNEL_RELEASE=' "$build/build.env") == "KERNEL_RELEASE=$kernel" ]] || exit 1
     rootlist=$(tar -tzf "$dir/rootfs.tar.gz") || exit 1
     bootlist=$(tar -tzf "$dir/boot.tar.gz") || exit 1
     grep -Eq '(^/|(^|/)\.\.(/|$))' <<<"$rootlist" && exit 1
     grep -Eq '(^/|(^|/)\.\.(/|$))' <<<"$bootlist" && exit 1
-    local -a members=(etc/n1-build/identity.json etc/n1-build/source-commit etc/n1-build/build-revision etc/n1-build/build.env etc/n1-build/upgrade-abi etc/openwrt_release etc/apk/world)
+    local -a members=(etc/n1-build/identity.json etc/n1-build/source-commit etc/n1-build/build-revision etc/n1-build/build.env etc/n1-build/upgrade-abi etc/n1-build/transaction-abi etc/openwrt_release etc/apk/world)
     for name in "${members[@]}"; do
         [[ $(grep -Fxc "$name" <<<"$rootlist" || true) == 1 ]] || exit 1
     done
@@ -46,7 +46,7 @@ n1_factory_verify() (
     trap 'exit 1' HUP INT TERM
     N1_FACTORY_META="$meta" tar -xzf "$dir/rootfs.tar.gz" --to-command='
         case "$TAR_FILENAME" in
-            etc/n1-build/identity.json|etc/n1-build/source-commit|etc/n1-build/build-revision|etc/n1-build/build.env|etc/n1-build/upgrade-abi|etc/openwrt_release|etc/apk/world)
+            etc/n1-build/identity.json|etc/n1-build/source-commit|etc/n1-build/build-revision|etc/n1-build/build.env|etc/n1-build/upgrade-abi|etc/n1-build/transaction-abi|etc/openwrt_release|etc/apk/world)
                 cat >"$N1_FACTORY_META/${TAR_FILENAME##*/}" ;;
             *) exit 1 ;;
         esac
@@ -55,7 +55,7 @@ n1_factory_verify() (
         [[ -f "$meta/${name##*/}" && ! -L "$meta/${name##*/}" ]] || exit 1
     done
     # Compare immutable build metadata only. The live APK world may have changed.
-    for name in identity.json source-commit build-revision build.env upgrade-abi; do
+    for name in identity.json source-commit build-revision build.env upgrade-abi transaction-abi; do
         cmp "$meta/$name" "$build/$name" >/dev/null || exit 1
     done
     local release
