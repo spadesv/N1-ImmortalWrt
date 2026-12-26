@@ -63,9 +63,9 @@ n1_upgrade_target_identity(){ :; }
 guard_live_packages(){ [[ "$1" == start ]]; }
 prepare_software(){
     [[ "$failure" != package ]] || die 'package unavailable'
-    [[ -e "$stage/image.img" && "$payload" != "$stage/incoming-factory" ]] || die 'image released too early'
+    [[ ! -e "$stage/image.img" && "$payload" == "$stage/incoming-factory" ]] || die 'image or unstaged input retained during preparation'
     n1_factory_hashes "$payload" || die 'staged factory invalid'
-    printf 'image held for package preparation\n' >>"$calls"
+    printf 'image released before package preparation\n' >>"$calls"
     prepared_root=''
 }
 preserve(){ printf 'preserve\n' >>"$calls"; }
@@ -101,7 +101,7 @@ fi
     def test_keep_entry(self):
         self.e.ok(self.run_entry('keep'));self.assert_pending('keep')
         self.assertIn('preserve',self.calls.read_text())
-        self.assertIn('image held for package preparation',self.calls.read_text())
+        self.assertIn('image released before package preparation',self.calls.read_text())
         self.assertFalse((self.stage/'incoming-factory').exists())
     def test_factory_reset_entry(self):
         e=self.e

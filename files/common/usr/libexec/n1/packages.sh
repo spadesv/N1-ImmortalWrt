@@ -161,9 +161,22 @@ n1_list_extra_packages() {
     done <"$live/etc/apk/world"
 }
 
+n1_extract_package_root() {
+    local archive=$1 work=$2 size=${3:-} root free
+    root=$work/prepared-root
+    rm -rf -- "$root"
+    sync
+    [[ -n "$size" ]] || size=$(tar -tvzf "$archive/rootfs.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
+    free=$(df -Pk "$work" | awk 'NR==2 {printf "%.0f",$4*1024}')
+    [[ "$size" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ && $free -gt $((size+268435456)) ]] ||
+        die '空间不足以预装软件，尚未写入 eMMC 系统分区'
+    mkdir -p "$root"
+    tar --numeric-owner -xzpf "$archive/rootfs.tar.gz" -C "$root"
+}
+
 n1_prepare_packages() {
     local live=$1 image=$2 work=$3 size=${4:-} name file free i
-    local root=$work/prepared-root values
+    local root=$work/prepared-root archive=${5:-"$image/.factory"} values
     local -a names=() versions=() pins=() requests=()
     prepared_root=''
     package_count=0
@@ -172,13 +185,12 @@ n1_prepare_packages() {
     [[ ${#requests[@]} -gt 0 ]] || return 0
     package_count=${#requests[@]}
     echo "正在准备重新安装 $package_count 个额外软件包及其依赖…"
-    rm -rf "$root"
-    sync
-    [[ -n "$size" ]] || size=$(tar -tvzf "$image/.factory/rootfs.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
-    free=$(df -Pk "$work" | awk 'NR==2 {printf "%.0f",$4*1024}')
-    [[ $free -gt $((size+268435456)) ]] || die '空间不足以预装软件，尚未写入 eMMC 系统分区'
-    mkdir -p "$root"
-    tar -xzpf "$image/.factory/rootfs.tar.gz" -C "$root"
+    if [[ "$image" != "$root" ]]; then
+        n1_extract_package_root "$archive" "$work" "$size"
+    else
+        [[ -d "$root" && ! -L "$root" && -f "$archive/rootfs.tar.gz" ]] || die '出厂文件不完整'
+    fi
+    find "$image/lib/modules" -type f -name '*.ko' | sed "s|^$image/||" | sort >"$work/image-modules"
     mkdir -p "$root"/{tmp/apk-cache,dev,proc,sys,run,boot,mnt}
     ln -s lib "$root/lib64"
     ln -s tmp "$root/var"
@@ -200,6 +212,7 @@ n1_prepare_packages() {
     for file in "$live"/etc/apk/keys/*; do
         [[ -f "$file" ]] || continue
         name=${file##*/}
+        [[ ! -L "$file" && ! -L "$root/etc/apk/keys/$name" ]] || die "软件源密钥冲突：$name"
         n1_is_base_key "$live" "etc/apk/keys/$name" && continue
         if [[ -e "$root/etc/apk/keys/$name" ]]; then
             cmp -s "$file" "$root/etc/apk/keys/$name" || die "软件源密钥冲突：$name"
@@ -245,12 +258,11 @@ n1_prepare_packages() {
     if [[ -z "$values" ]] || grep -q '^broken' <<<"$values"; then
         die '预安装软件状态异常，已停止升级'
     fi
-    (cd "$root"; sha256sum -c "$image/.factory/system-files.sha256" >&2) || die '额外软件修改了固件核心文件，已停止升级'
-    find "$image/lib/modules" -type f -name '*.ko' | sed "s|^$image/||" | sort >"$work/image-modules"
+    (cd "$root"; sha256sum -c "$archive/system-files.sha256" >&2) || die '额外软件修改了固件核心文件，已停止升级'
     find "$root/lib/modules" -type f -name '*.ko' | sed "s|^$root/||" | sort >"$work/prepared-modules"
     cmp -s "$work/image-modules" "$work/prepared-modules" || die '额外软件携带不匹配的内核模块，已停止升级'
     cat "$work/new-world" >"$root/etc/apk/world"
     printf '%s\n' "${requests[@]}" >>"$root/etc/apk/world"
-    (cd "$root"; getfattr -R -P -d -m - root etc bin sbin lib opt usr www) >"$work/package-xattrs"
+    (cd "$root"; getfattr -R -P -h -d -m - root etc bin sbin lib opt usr www) >"$work/package-xattrs" || die '读取软件包扩展属性失败'
     prepared_root=$root
 }

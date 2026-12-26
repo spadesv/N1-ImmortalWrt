@@ -22,7 +22,7 @@ die() { echo "$*" >&2; exit 1; }
 apk() {
     case "$1 $2" in
         '--root /') printf '%s' "$LIVE" ;;
-        '--root /image') printf '%s' "$IMAGE" ;;
+        '--root /image'|'--root '*/prepared-root) printf '%s' "$IMAGE" ;;
         'version -c') [[ "$3" != 1..2 ]] ;;
         'version -t')
             [[ "$4" != 99 ]] || return 1
@@ -33,6 +33,8 @@ apk() {
     esac
 }
 image_root=/image
+payload=/image/.factory
+n1_extract_package_root() { :; }
 stage=$1
 rootbytes=0
 n1_list_extra_packages() { :; }

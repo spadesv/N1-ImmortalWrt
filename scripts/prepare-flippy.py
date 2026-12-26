@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # SPDX-FileCopyrightText: 2026 SpadesV
 """Derive the N1-only path from a pinned Flippy packit checkout."""
-import re
+import n1_layout as layout
 import sys
 from pathlib import Path
 
@@ -10,6 +10,17 @@ upstream = Path(sys.argv[1]).resolve()
 project = Path(__file__).resolve().parents[1]
 p = upstream / 'mk_s905d_n1.sh'
 s = p.read_text()
+for name, value in zip(('SKIP_MB', 'BOOT_MB', 'ROOTFS_MB'), layout.USB_FIELDS):
+    s = layout.assign(s, name, value)
+for line in ('SIZE=$((SKIP_MB + BOOT_MB + ROOTFS_MB))',
+             'create_image "$TGT_IMG" "$SIZE"',
+             'create_partition "$TGT_DEV" "msdos" "$SKIP_MB" "$BOOT_MB" "fat32" "0" "-1" "btrfs"',
+             'mount_fs "${TGT_DEV}p2" "${TGT_ROOT}" "btrfs" "compress=zstd:${ZSTD_LEVEL}"',
+             'init_work_env'):
+    assert s.splitlines().count(line) == 1, f'Unknown N1 image contract: {line}'
+assert 'BOOTFILES_HOME="${PWD}/files/bootfiles/amlogic"' in s
+assert 'BTLD_BIN="${PWD}/files/s905d/u-boot-2015-phicomm-n1.bin"' in s
+assert s.count('rootflags=compress=zstd:${ZSTD_LEVEL} ') == 1
 assert s.count('copy_supplement_files\n') == 1
 # Keep the upstream N1 disk/rootfs/boot creation. Choose the required tail explicitly.
 start = s.index('copy_supplement_files\n')
@@ -35,8 +46,10 @@ p.write_text(s)
 p = upstream / 'public_funcs'
 s = p.read_text()
 # The USB root mount, boot arguments and both fstab files share this setting.
-assert s.count('export ZSTD_LEVEL=6\n') == 1, 'Unknown Flippy root compression setting'
-s = s.replace('export ZSTD_LEVEL=6\n', 'export ZSTD_LEVEL=1\n')
+s = layout.assign(s, 'ZSTD_LEVEL', 1, export=True)
+assert 'UUID=${ROOTFS_UUID} / btrfs compress=zstd:${ZSTD_LEVEL} 0 1' in s
+assert "option options 'compress=zstd:${ZSTD_LEVEL}'" in s
+assert r'${SKIP_MB}\t${BOOT_MB}\t${ROOTFS_MB}' in s and '>/root/first_run.log 2>&1' in s
 assert s.count('losetup -D') == 2
 s = s.replace('    losetup -D', '    : # N1: never detach unrelated loop devices', 1)
 # Replace cleanup with a scoped version; never unmount a build host's other disks.
@@ -73,43 +86,8 @@ for variable in ('FMW_HOME', 'BOARD_FIRMWARE_HOME'):
     assert s.count(old) == 1, 'Unknown firmware copy command: ' + variable
     s = s.replace(old, 'cp -a --no-preserve=ownership ${' + variable + '}/* lib/firmware/')
 p.write_text(s)
-# Preserve partition expansion, omit application setup entirely.
+# Install the N1-only expansion logic through the normal Flippy hook.
 p = upstream / 'files/first_run.sh'
-s = p.read_text()
-a = s.index('# 新分区建立成功后, 允许在非EMMC设备上也启用docker')
-b = s.index('echo "clean ... "', a)
-s = s[:a] + s[b:]
-assert 'docker' not in s.lower() and 'adguard' not in s.lower()
-# Expansion errors retain the startup entry and report failure, rather than
-# silently deleting the only record that expansion did not complete.
-s = s.replace('#!/bin/bash\n', '#!/bin/bash\nset -o pipefail\nn1_expand_fail() { logger -t n1-firstboot "首次扩容失败，请检查分区与存储日志"; exit 1; }\n', 1)
-s = s.replace('    destory_myself\n    exit 1', '    n1_expand_fail')
-s = s.replace('\t      destory_myself\n\t      exit 1', '\t      n1_expand_fail')
-# Refuse a non-USB layout or an interrupted expansion before even letting
-# parted repair the GPT. Keep the original hook and logs for diagnosis.
-anchor = 'echo "Root disk name: ${DISK_NAME}"'
-assert s.count(anchor) == 1, 'Unknown first-run disk detection'
-s = s.replace(anchor, '''# N1 USB expansion guard
-[[ "$ROOT_PTNAME" == sd[a-z]2 && "$ROOT_PTNAME" == "${DISK_NAME}2" ]] || n1_expand_fail
-# A previous attempt may already have created data partitions. Remove
-# only packit's automatic call and keep both the script and user edits.
-if [[ -d /sys/class/block/$DISK_NAME/${DISK_NAME}3 ||
-      -d /sys/class/block/$DISK_NAME/${DISK_NAME}4 ]]; then
-    sed -i '\\|^/etc/first_run[.]sh >/root/first_run[.]log 2>&1$|d' /etc/rc.local
-    n1_expand_fail
-fi
-parts=(/sys/class/block/"$DISK_NAME"/"$DISK_NAME"[0-9]*)
-[[ ${#parts[@]} == 2 && -d "/sys/class/block/$DISK_NAME/${DISK_NAME}1" &&
-   -d "/sys/class/block/$DISK_NAME/${DISK_NAME}2" ]] || n1_expand_fail
-''' + anchor)
-lines = []
-for line in s.splitlines():
-    stripped = line.strip()
-    if stripped.startswith('CURRENT_PT_CNT=$('):
-        line += ' || n1_expand_fail'
-    if (stripped.startswith('parted /dev/') and ' mkpart ' in stripped) or re.match(r'^(mkfs\.|mount -t )', stripped):
-        line += ' || n1_expand_fail'
-    lines.append(line)
-s = '\n'.join(lines) + '\n'
-p.write_text(s)
-print('Prepared pinned Flippy N1 path; optional integrations skipped.')
+assert p.is_file() and not p.is_symlink()
+p.write_text(layout.expansion())
+print('Prepared Flippy N1 path; optional integrations skipped.')

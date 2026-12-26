@@ -59,9 +59,10 @@ done
 tar -xf dist/migration.tar -C "$live/fixture"
 cp tests/prepare_migration.sh "$live/fixture/"
 # Expose only the disposable loop devices. No host disks or boot partition.
+read -r boot_mb root_mb < <(python3 -c 'from scripts.n1_layout import EMMC_BOOT, ROOT; print(EMMC_BOOT, ROOT)')
 for slot in boot a b shared; do
-    size=2G
-    [[ $slot != boot ]] || size=512M
+    size=${root_mb}M
+    [[ $slot != boot ]] || size=${boot_mb}M
     [[ $slot != shared ]] || size=4G
     truncate -s "$size" "$work/$slot"
     device=$(losetup -f --show "$work/$slot")
@@ -146,7 +147,8 @@ bash /fixture/prepare_migration.sh /fixture
 mkdir -p live/etc/apk /stage/work
 df -Pk /stage/work /stage /boot
 printf 'base\nextra-app\n' > live/etc/apk/world
-n1_prepare_packages /fixture/live /fixture/image /stage/work
+n1_extract_package_root /fixture/image/.factory /stage/work
+n1_prepare_packages /fixture/live /stage/work/prepared-root /stage/work "" /fixture/image/.factory
 [[ $(cat "$prepared_root/usr/bin/extra-app") == app ]]
 [[ $(cat "$prepared_root/usr/lib/extra-dep/data") == dependency ]]
 grep -Fx extra-app "$prepared_root/etc/apk/world"
@@ -158,6 +160,8 @@ source /fixture/slots
 mkdir -p /etc/homeproxy/rules
 echo keep > /etc/homeproxy/rules/n1-test
 chmod 600 /etc/homeproxy/rules/n1-test
+setfattr -n user.n1-test -v rule /etc/homeproxy/rules/n1-test
+echo shared >/stage/n1-user-test
 # The runner already mounted the candidate read-only.
 reuse_image() {
     image_root=/image
@@ -167,6 +171,8 @@ reuse_image() {
 }
 # The bind mount is owned by the test harness for the entire run.
 close_image() { image_root=''; }
+guard_live_packages check
+exec 7>&-
 install keep fixture
 [[ $(cat "$stage/state") == awaiting ]]
 ARM
@@ -188,6 +194,7 @@ check_slot() {
 check_slot "$b" 3
 sample=etc/homeproxy/rules/n1-test
 [[ $(cat "$work/result/$sample") == keep && $(stat -c %a "$work/result/$sample") == 600 ]]
+[[ $(getfattr --only-values -n user.n1-test "$work/result/$sample") == rule ]]
 cp "$work/result/etc/n1-build/factory.ref" "$live/etc/n1-build/"
 umount "$work/result"
 run_inside "$b" "$a" 3 <<'ARM'
@@ -205,6 +212,6 @@ cmp "$work/result/etc/n1-build/factory.ref" "$live/etc/n1-build/factory.ref"
 run_inside "$a" "$b" 2 <<'ARM'
 source /test-upgrade
 source /fixture/slots
-[[ $(cat "$stage/state") == done ]]
+[[ $(cat "$stage/state") == done && $(cat /stage/n1-user-test) == shared ]]
 ARM
 echo 'ARM64 package migration, Btrfs upgrade, FAT32 boot switch, modeled boot confirmation and reset passed.'

@@ -90,7 +90,20 @@ n1_runtime_confirm_transaction() {
 n1_runtime_finish_status() {
     local dir=$1 uuid=$2 previous=$3
     [[ -d "$dir" && ! -L "$dir" ]] || return 0
-    n1_tx_file "$dir/state" && [[ $(cat "$dir/state") == awaiting ]] || return 0
+    local tx=${4:-} state proof
+    n1_tx_file "$dir/state" || return 0
+    state=$(cat "$dir/state") || return 1
+    if [[ $state == failed ]]; then
+        local -a n1_tx_meta
+        [[ -n "$tx" ]] && n1_tx_file "$dir/reboot-failed" && n1_tx_file "$dir/error" &&
+            n1_tx_file "$dir/awaiting-uuid" && n1_tx_file "$dir/phase" &&
+            [[ $(cat "$dir/phase") == rebooting ]] || return 0
+        n1_tx_read "$tx" && [[ $(cat "$tx/phase") == confirmed && ${n1_tx_meta[5]} == "$uuid" ]] || return 1
+        proof=$(sha256sum "$tx/record" "$dir/error") || return 1
+        [[ $(cat "$dir/reboot-failed") == "$proof" ]] || return 0
+    elif [[ $state != awaiting ]]; then
+        return 0
+    fi
     if [[ -e "$dir/awaiting-uuid" || -L "$dir/awaiting-uuid" ]]; then
         n1_tx_file "$dir/awaiting-uuid" && [[ $(cat "$dir/awaiting-uuid") == "$uuid" ]] || return 1
     else
@@ -100,7 +113,7 @@ n1_runtime_finish_status() {
     local tmp
     tmp=$(mktemp "$dir/.status.XXXXXX") || return 1
     printf '%s\n' done >"$tmp" && mv -fT -- "$tmp" "$dir/state" &&
-        rm -f -- "$dir/awaiting-uuid" && sync
+        rm -f -- "$dir/awaiting-uuid" "$dir/reboot-failed" "$dir/error" && sync
 }
 
 # First confirmed boot only, under the maintenance lock. Re-read the other

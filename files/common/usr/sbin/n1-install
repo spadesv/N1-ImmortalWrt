@@ -14,8 +14,8 @@ done
 [ "$(id -u)" -eq 0 ] || { echo '请以 root 身份执行。' >&2; exit 1; }
 model="$(tr -d '\000' < /proc/device-tree/model)"
 case "$model" in *'Phicomm N1'*) ;; *) echo "设备不是斐讯 N1：$model" >&2; exit 1 ;; esac
-rootdev="$(df / | awk 'NR==2 {print $1}')"
-case "$rootdev" in /dev/sd*[0-9]) ;; *) echo '请先从本固件的 U 盘系统启动。' >&2; exit 1 ;; esac
+rootdev="$(awk '$2=="/" {print $1}' /proc/mounts)"
+case "$rootdev" in /dev/sd[a-z]2) ;; *) echo '请先从本固件的 U 盘系统启动。' >&2; exit 1 ;; esac
 count=0
 target=''
 for path in /sys/block/mmcblk*/device/type; do
@@ -41,6 +41,10 @@ export N1_EMMC_DEVICE="$target"
 echo "目标设备：$target（内置 eMMC）"
 echo '安装模式：全新安装，不保留 U 盘密码与配置。'
 if [ "$vendor" -eq 1 ]; then
+    /bin/bash -c 'source /usr/libexec/n1/install-checks.sh && n1_vendor_ok /lib/u-boot/u-boot-2015-phicomm-n1.bin' || {
+        echo '厂商引导文件缺失或校验失败，已停止安装。' >&2
+        exit 1
+    }
     echo '引导处理：写入随附的 N1 厂商引导。'
 else
     echo '引导处理：保留现有 eMMC 引导。'
@@ -66,7 +70,7 @@ mkdir "$install_lock" 2>/dev/null || {
     echo '已有安装任务或安装锁未清理，请检查后再试。' >&2
     exit 1
 }
-trap 'rm -f "$install_lock/target"; rmdir "$install_lock"' EXIT
+trap 'rm -f "$install_lock/target" "$install_lock/vendor.bin" "$install_lock/fdisk.script"; rmdir "$install_lock"' EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s\n' "${target##*/}" > "$install_lock/target"
 # Force a new boot-area backup for this installation, avoiding a stale USB backup.

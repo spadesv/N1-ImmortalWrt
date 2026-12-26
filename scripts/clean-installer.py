@@ -3,6 +3,8 @@
 from pathlib import Path
 import re
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import n1_layout
 
 
 def clean(source):
@@ -25,12 +27,14 @@ def clean(source):
 fi
 
 ''' + anchor)
-    # Move the unmodified upstream calculation ahead of the first disk operation.
-    a = source.index('# you can change ROOT size(MB)')
+    # Discard the generic multi-board geometry. Keep only the known fdisk protocol.
+    a = source.index('# Delete old partition if exists')
     b = source.index('cat >>/tmp/fdisk.script <<EOF', a)
-    layout = source[a:b]
-    assert 'end4=$((DST_TOTAL_MB * 2048 - 1))' in layout
-    source = source[:a] + source[b:]
+    assert source[b:].split('EOF')[1].split() == (
+        'n p 1 $start1 $end1 n p 2 $start2 $end2 n p 3 $start3 $end3 '
+        'n p $start4 $end4 t 1 c t 2 83 t 3 83 t 4 83 w').split()
+    source = source[:a] + '# Delete old partition if exists\n' + source[b:]
+    layout = n1_layout.emmc()
     replace(next(line for line in source.splitlines() if line.startswith('EMMC_SIZE=')),
             '''EMMC_SIZE=$(lsblk -bdnr -o SIZE "$EMMC_DEVPATH") || error_msg "eMMC 容量读取失败"
 [[ "$EMMC_SIZE" =~ ^[1-9][0-9]{0,11}$ ]] || error_msg "eMMC 容量读取失败"''')
@@ -43,12 +47,21 @@ n1_log_sec=$(lsblk -bdnr -o LOG-SEC "$EMMC_DEVPATH") || error_msg "无法读取 
 ''' + layout + '''source /usr/libexec/n1/install-checks.sh || error_msg "出厂归档管理工具缺失"
 echo "校验固件并检查安装空间…"
 n1_kernel=$(uname -r) || error_msg "内核版本读取失败"
-n1_digest=$(n1_factory_install_plan /.factory / "$n1_kernel" "$((end4-start4+1))" "$K510") ||
-    error_msg "出厂归档身份校验失败或共享分区容量不足"
+n1_digest=$(n1_factory_install_plan /.factory / "$n1_kernel" "$((end4-start4+1))" "$K510" "$((end2-start2+1))" "$((end1-start1+1))") ||
+    error_msg "出厂归档校验失败或分区容量不足"
 echo "固件校验通过，安装空间充足。"
 
 # N1: preserve existing eMMC bootloader by default.
-[[ "${N1_WRITE_VENDOR_BOOTLOADER:-0}" == 1 ]] || ANDROID_UBOOT=""
+[[ -z "$MAINLINE_UBOOT" ]] || error_msg "不支持的引导配置"
+if [[ "${N1_WRITE_VENDOR_BOOTLOADER:-0}" == 1 ]]; then
+    [[ $ANDROID_UBOOT == /lib/u-boot/u-boot-2015-phicomm-n1.bin ]] &&
+        n1_vendor_ok "$ANDROID_UBOOT" &&
+        command cp "$ANDROID_UBOOT" /var/lock/n1-install/vendor.bin &&
+        n1_vendor_ok /var/lock/n1-install/vendor.bin || error_msg "厂商引导文件缺失或校验失败，已停止安装。"
+else
+    ANDROID_UBOOT=""
+fi
+n1_disk_plan "$EMMC_DEVPATH" >/tmp/fdisk.script || error_msg "无法识别 eMMC 分区表或分区编号，已停止安装。"
 
 # backup old bootloader
 ''')
@@ -56,8 +69,42 @@ echo "固件校验通过，安装空间充足。"
 [[ "$EMMC_DEVPATH" == "${N1_EMMC_DEVICE:?}" ]] || error_msg "目标 eMMC 与确认设备不一致"
 [[ "$(cat /var/lock/n1-install/target 2>/dev/null)" == "$EMMC_NAME" ]] || error_msg "安装自动挂载保护未启用"
 ''')
-    replace('ZSTD_LEVEL="6"\n', 'ZSTD_LEVEL="1"\n')
-    # Keep the original partition layout, but never guess by mountpoint names.
+    source = n1_layout.assign(source, 'ZSTD_LEVEL', 1, quoted=True)
+    assert 'mount -t btrfs -o compress=zstd:${ZSTD_LEVEL} /dev/${EMMC_NAME}p2' in source
+    assert 'UUID=${ROOTFS1_UUID} / btrfs compress=zstd:${ZSTD_LEVEL} 0 1' in source
+    assert "option options 'compress=zstd:${ZSTD_LEVEL}'" in source
+    assert 'rootflags=compress=zstd:${ZSTD_LEVEL}' in source
+    a = source.index('#Mainline U-BOOT detection')
+    b = source.index('# fix wifi macaddr', a)
+    source = source[:a] + '''if [[ "${N1_WRITE_VENDOR_BOOTLOADER:-0}" == 1 ]]; then
+    echo "正在写入厂商引导程序：${ANDROID_UBOOT}"
+    n1_write_vendor /var/lock/n1-install/vendor.bin "$EMMC_DEVPATH" || error_msg "厂商引导写入或回读校验失败"
+else
+    n1_boot_matches /root/BackupOldBootloader.img "$EMMC_DEVPATH" ||
+        error_msg "原有引导程序校验失败，已停止安装。"
+    echo "Did not change the original bootloader."
+fi
+''' + source[b:]
+    for name in ('ROOT_NAME', 'BOOT_NAME', 'install_emmc'):
+        old = next(x for x in source.splitlines() if x.startswith(name+'='))
+        if name == 'install_emmc':
+            replace(old, r'''install_emmc=$(lsblk -nr -o NAME | sed -nE 's/^(mmcblk[0-9]+)boot0$/\1/p') || error_msg "未找到内置 eMMC。"''')
+        else:
+            mount = '/' if name == 'ROOT_NAME' else '/boot'
+            replace(old, name + '''=$(awk '$2=="''' + mount + '''" {print $1}' /proc/mounts)''')
+    replace('if lsblk -l |', 'if lsblk -nr -o NAME |')
+    replace('partition_name=$(df "${path}" | awk \'NR==2 {print $1}\' | awk -F \'/\' \'{print $3}\')',
+            '''partition_name=$(awk -v path="$path" '$2==path {print $1}' /proc/mounts)
+        partition_name=${partition_name##*/}''')
+    replace('if [[ ! -f "/root/BackupOldBootloader.img" ]]; then',
+            '''[[ ! -e /root/BackupOldBootloader.img && ! -L /root/BackupOldBootloader.img ]] ||
+    error_msg "引导备份文件异常，已停止安装。"
+if [[ ! -f "/root/BackupOldBootloader.img" ]]; then''')
+    replace('    echo "Backup bootloader complete."', '''    [[ $(stat -c %s /root/BackupOldBootloader.img) == 4194304 ]] &&
+        n1_boot_matches /root/BackupOldBootloader.img "$EMMC_DEVPATH" ||
+        error_msg "引导备份文件异常，已停止安装。"
+    echo "Backup bootloader complete."''')
+    # Never guess by mountpoint names.
     a = source.index('swapoff -a\n')
     b = source.index('# Delete old partition if exists', a)
     source = source[:a] + '''source /usr/libexec/n1/mounts.sh || error_msg "挂载检查工具缺失"
@@ -76,6 +123,8 @@ n1_mount_matches() {
 }
 swapoff -a || error_msg "无法停用交换分区"
 n1_unmount_target
+p=$(grep -c "^d$" /tmp/fdisk.script)
+echo "重建 eMMC 分区（原有分区：$p）…"
 
 ''' + source[b:]
     # Require the exact source, destination, filesystem and write mode.
@@ -146,6 +195,7 @@ echo "Partition complete."
     # Confirm copied boot UUID and initial snapshot before reporting success.
     replace('        echo "complete."\n        cd / || error_msg "无法进入目标目录"\n        umount -f /mnt/${EMMC_NAME}p1',
             '''        grep -Fq "root=UUID=${ROOTFS1_UUID}" uEnv.txt || error_msg "启动 UUID 核验失败"
+        grep -Eq '^APPEND=.*rootflags=compress=zstd:1( |$)' uEnv.txt || error_msg "启动参数写入失败"
         echo "complete."
         cd / || error_msg "无法进入目标目录"
         umount -f /mnt/${EMMC_NAME}p1''')
@@ -153,7 +203,9 @@ echo "Partition complete."
             '''        btrfs property get -ts .snapshots/etc-000 ro | grep -qx 'ro=true' || error_msg "初始快照核验失败"
         sync || error_msg "根分区同步失败"
         btrfs device stats -c . || error_msg "根分区存在文件系统错误"
-        grep -Fq "${ROOTFS1_UUID}" etc/fstab || error_msg "根分区 UUID 核验失败"
+        grep -Fxq "UUID=${ROOTFS1_UUID} / btrfs compress=zstd:1 0 1" etc/fstab &&
+            grep -Eq "^[[:space:]]*option options 'compress=zstd:1'$" etc/config/fstab ||
+            error_msg "根分区 UUID 核验失败"
         sync || error_msg "写入同步失败"
 
         cd / || error_msg "无法进入目标目录"
@@ -193,11 +245,8 @@ echo "安装完成。请执行 poweroff 关机，等待系统停止后断电，�
         "/boot/dtb/amlogic/${FDTFILE} does not exist!": "找不到设备树文件 /boot/dtb/amlogic/${FDTFILE}。",
         "Backup bootloader -> [ BackupOldBootloader.img ] ... ": "备份原有引导程序…",
         "Backup bootloader complete.": "引导程序备份完成。",
-        "A total of [ $p ] old partitions on EMMC will be deleted": "重建 eMMC 分区（原有分区：$p）…",
         "The fdisk partition fails, Please try again.": "分区表写入失败，请检查错误信息。",
         "Partition complete.": "分区表写入完成。",
-        "Write Mainline bootloader: [ ${MAINLINE_UBOOT} ]": "正在写入主线引导程序：${MAINLINE_UBOOT}",
-        "Write Android bootloader: [ ${ANDROID_UBOOT} ]": "正在写入厂商引导程序：${ANDROID_UBOOT}",
         "Did not change the original bootloader.": "已保留原有引导程序。",
         "Start creating file system ... ": "创建文件系统…",
         "Create a boot file system ... ": "格式化启动分区及两个系统分区。",
@@ -224,6 +273,9 @@ echo "安装完成。请执行 poweroff 关机，等待系统停止后断电，�
         literal = f'"{original}"'
         assert literal in source, f'Unknown installer message: {original}'
         source = source.replace(literal, f'"{translated}"')
+    replace('fdisk /dev/${EMMC_NAME} </tmp/fdisk.script', 'fdisk -B -w never -W never /dev/${EMMC_NAME} </tmp/fdisk.script')
+    replace('cat >>/tmp/fdisk.script <<EOF', 'cat >>/tmp/fdisk.script <<EOF || error_msg "分区计划写入失败"')
+    source = source.replace('/tmp/fdisk.script', '/var/lock/n1-install/fdisk.script')
     # Only report completion after unmounting, and keep snapshot output on its own line.
     replace('        echo "完成。"\n        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1',
             '        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1')

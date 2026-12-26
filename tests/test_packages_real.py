@@ -104,7 +104,8 @@ for item in json.load(open(args[args.index('-i')+1])):
     result = run(['bash', '-c', '''set -Eeuo pipefail
 die() { echo "$*" >&2; exit 1; }
 . "$1"
-n1_prepare_packages "$2" "$3" "$4"
+n1_extract_package_root "$3/.factory" "$4"
+n1_prepare_packages "$2" "$4/prepared-root" "$4" "" "$3/.factory"
 ''', 'test', PROJECT / 'files/common/usr/libexec/n1/packages.sh', live, image, stage])
     target = stage / 'prepared-root'
     assert (target / 'usr/bin/extra-app').read_text() == 'app'
@@ -117,7 +118,8 @@ n1_prepare_packages "$2" "$3" "$4"
     result = subprocess.run(['bash', '-c', '''set -Eeuo pipefail
 die() { exit 1; }
 . "$1"
-n1_prepare_packages "$2" "$3" "$4"
+n1_extract_package_root "$3/.factory" "$4"
+n1_prepare_packages "$2" "$4/prepared-root" "$4" "" "$3/.factory"
 ''', 'test', str(PROJECT / 'files/common/usr/libexec/n1/packages.sh'),
                              str(live), str(image), str(stage)], env=env,
                             capture_output=True, text=True)

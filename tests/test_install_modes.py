@@ -15,6 +15,7 @@ from pathlib import Path
 project = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('clean_installer', project/'scripts/clean-installer.py')
 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+packit = Path(sys.argv[1]).parent
 source = Path(sys.argv[1]).read_text(); sys.argv = [sys.argv[0]]
 
 class FactoryInstall(unittest.TestCase):
@@ -129,7 +130,7 @@ class FactoryInstall(unittest.TestCase):
         cleaned = module.clean(source)
         start = cleaned.index('if ! fdisk_output=')
         end = cleaned.index('n1_unmount_target\nstarts=(', start)
-        block = cleaned[start:end].replace('/tmp/fdisk.script', '/dev/null')
+        block = cleaned[start:end].replace('/var/lock/n1-install/fdisk.script', '/dev/null')
         self.assertIn('dd if=/root/BackupOldBootloader.img', block)
         # Exercise the generated control flow with shell stubs and no disk access.
         script = """
@@ -164,7 +165,7 @@ sync() { :; }
     def test_unmount_before_destructive_operations(self):
         cleaned=module.clean(source)
         self.assertIn('n1_unmount_target\nstarts=(', cleaned)
-        self.assertLess(cleaned.index('fdisk /dev/'), cleaned.index('starts=('))
+        self.assertLess(cleaned.index('fdisk -B -w never -W never /dev/'), cleaned.index('starts=('))
         self.assertLess(cleaned.index('分区布局与预期不一致'), cleaned.index('dd if=/dev/zero'))
         lines=cleaned.splitlines()
         for i,line in enumerate(lines):
@@ -385,13 +386,42 @@ uname() { echo 6.18.69-flippy-95+; }
             self.assertNotEqual(failed.returncode,0)
 
     def test_bootloader_preservation_guard(self):
-        cleaned=module.clean(source)
-        a=cleaned.index('# N1: preserve existing eMMC bootloader by default.')
-        b=cleaned.index('# backup old bootloader',a)
-        guard=cleaned[a:b]+'\nprintf "%s" "$ANDROID_UBOOT"\n'
-        for option,expected in [('0',''),('1','/candidate/n1.bin')]:
-            output=subprocess.check_output(['bash','-c',guard],env={**os.environ,
-                'N1_WRITE_VENDOR_BOOTLOADER':option,'ANDROID_UBOOT':'/candidate/n1.bin'})
-            self.assertEqual(output.decode(),expected)
+        cleaned = module.clean(source)
+        a = cleaned.index('# N1: preserve existing eMMC bootloader by default.')
+        b = cleaned.index('n1_disk_plan ', a)
+        self.assertLess(b, cleaned.index('dd if=/dev/$EMMC_NAME'))
+        self.assertNotIn('dd if=${ANDROID_UBOOT}', cleaned)
+        helper = project/'files/common/usr/libexec/n1/install-checks.sh'
+        vendor = packit/'s905d/u-boot-2015-phicomm-n1.bin'
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            candidate, disk = base/'vendor', base/'disk'
+            backup = os.urandom(4 << 20)
+            disk.write_bytes(backup)
+            guard = cleaned[a:b].replace('/lib/u-boot/u-boot-2015-phicomm-n1.bin', str(candidate))
+            guard = guard.replace('/var/lock/n1-install', tmp)
+            script = 'source "$1"; error_msg() { exit 1; }; ANDROID_UBOOT=$2; N1_WRITE_VENDOR_BOOTLOADER=$3\n' + guard
+            script += 'if [[ -n $ANDROID_UBOOT ]]; then n1_write_vendor "$5/vendor.bin" "$4"; fi'
+            def run(vendor_mode, ok):
+                proc = subprocess.run(['bash','-c',script,'test',helper,candidate,str(vendor_mode),disk,base],
+                                      capture_output=True)
+                self.assertEqual(proc.returncode == 0, ok, proc.stderr)
+            run(0, True)
+            run(1, False)
+            candidate.symlink_to(vendor.resolve())
+            run(1, False)
+            candidate.unlink()
+            candidate.write_bytes(b'short')
+            run(1, False)
+            candidate.write_bytes(backup)
+            run(1, False)
+            self.assertEqual(disk.read_bytes(), backup)
+            data = vendor.read_bytes()
+            candidate.write_bytes(data)
+            run(1, True)
+            self.assertEqual(disk.read_bytes(), data[:444]+backup[444:512]+data[512:])
+            broken = 'dd() { :; }; ' + script
+            disk.write_bytes(backup)
+            self.assertNotEqual(subprocess.run(['bash','-c',broken,'test',helper,candidate,'1',disk,base]).returncode,0)
 
 unittest.main()

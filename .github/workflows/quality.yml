@@ -30,7 +30,7 @@ jobs:
 
       - name: 准备源码检查环境
         run: |
-          bash scripts/install-ci-deps.sh python3-yaml python3-cryptography zstd kmod qemu-user
+          bash scripts/install-ci-deps.sh python3-yaml python3-cryptography zstd kmod qemu-user fdisk attr
 
       - name: 检查源码
         run: bash scripts/check-source.sh
@@ -71,6 +71,7 @@ jobs:
 
       - name: 运行离线回归测试
         run: |
+          python3 tests/test_layout.py .work/flippy
           python3 tests/test_install_modes.py .work/flippy/files/openwrt-install-amlogic
           python3 tests/test_finalize.py .work/flippy
           python3 tests/test_steering.py

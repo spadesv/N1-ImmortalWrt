@@ -21,7 +21,7 @@ n1_root_populate() {
         [[ -z "$prepared" ]] || return 1
     else
         [[ -d "$work" && ! -L "$work" ]] || return 1
-        for f in settings.tar.gz root.shadow services.list; do
+        for f in settings.tar.gz settings-xattrs root.shadow services.list; do
             n1_tx_file "$work/$f" || return 1
         done
         declare -F n1_restore_services >/dev/null || return 1
@@ -39,7 +39,7 @@ n1_root_populate() {
     (cd "$mp" && sha256sum -c "$archive/system-files.sha256" >/dev/null) || return 1
     mkdir -p "$mp"/{.snapshots,.reserved,boot,dev,mnt,overlay,proc,rom,run,sys,tmp/lock} || return 1
     chmod 1777 "$mp/tmp" && ln -s lib "$mp/lib64" && ln -s tmp "$mp/var" || return 1
-    if [[ -n "$prepared" ]]; then (cd "$mp" && setfattr --restore="$work/package-xattrs") || return 1; fi
+    if [[ -n "$prepared" ]]; then (cd "$mp" && setfattr -h --restore="$work/package-xattrs") || return 1; fi
     # The factory checksum includes rc.local.orig. Verify before intentionally
     # consuming it and removing the USB-only startup expansion.
     n1_tx_file "$mp/etc/rc.local.orig" || return 1
@@ -74,6 +74,7 @@ EOF
     btrfs subvolume snapshot -r "$mp/etc" "$mp/.snapshots/etc-000" >&2 || return 1
     if [[ "$mode" == keep ]]; then
         tar -xzpf "$work/settings.tar.gz" -C "$mp" --numeric-owner --no-overwrite-dir || return 1
+        (cd "$mp" && setfattr -h --restore="$work/settings-xattrs") || return 1
         # The previous project image bundled Argon. Retire that default
         # without overriding a user who explicitly selected another theme.
         if [[ -f /etc/n1-build/build.env ]] &&

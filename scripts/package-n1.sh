@@ -38,6 +38,7 @@ EOF
 ) 2>&1 | tee "$project/dist/packaging.log"
 mapfile -t images < <(find "$upstream/output" -maxdepth 1 -type f -name "openwrt_s905d_n1_*k${KERNEL_RELEASE}*.img")
 [[ ${#images[@]} -eq 1 ]] || { echo 'Expected exactly one N1 disk image' >&2; exit 1; }
+python3 "$project/scripts/n1_layout.py" "${images[0]}"
 image_bytes=$(stat -c %s "${images[0]}")
 [[ $image_bytes -ge 536870912 && $image_bytes -le 2147483648 ]] || {
     echo '镜像大小超出 N1 升级程序支持范围，已停止打包。' >&2

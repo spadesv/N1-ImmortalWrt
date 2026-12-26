@@ -28,7 +28,7 @@ for ((attempt=1; attempt<=30; attempt++)); do
         [[ -d "$tx" && ! -L "$tx" ]] && n1_tx_file "$tx/phase" || exit 75
         previous=$(cat "$tx/phase") || exit 75
         n1_runtime_confirm_transaction "$tx" /boot "$n1_shared/.n1-factory" /etc || exit 75
-        n1_runtime_finish_status "$n1_shared/.n1-upgrade" "$n1_running_uuid" "$previous" || exit 75
+        n1_runtime_finish_status "$n1_shared/.n1-upgrade" "$n1_running_uuid" "$previous" "$tx" || exit 75
         if [[ "$previous" != confirmed ]]; then
             n1_runtime_prune "$tx" "$n1_shared/.n1-factory" /etc || logger -t n1-boot-confirm "Factory archive cleanup deferred."
         fi

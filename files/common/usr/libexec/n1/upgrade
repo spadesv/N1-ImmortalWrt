@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # SPDX-FileCopyrightText: 2026 SpadesV
-# N1 dual-rootfs layout follows unifreq/openwrt_packit. Never writes bootloader.
+# N1 A/B upgrade. Never repartition the disk or write the bootloader.
 set -Eeuo pipefail
 # LuCI may select a language, never an arbitrary process environment.
 case "${1:-}" in
@@ -39,24 +39,30 @@ layout() {
     [[ -e /sys/block/$disk/${disk}boot0 || -e /sys/block/${disk}boot0 ]] || die '未识别到 eMMC'
     bootdev=/dev/${disk}p1; target=/dev/${disk}p${inactive}; shared=/mnt/${disk}p4
     [[ $(awk '$2=="/boot" {print $1}' /proc/mounts) == "$bootdev" ]] || die '启动分区不匹配'
-    [[ $(lsblk -dn -o LABEL "$bootdev") == EMMC_BOOT ]] || die '启动分区卷标不匹配'
+    [[ $(lsblk -dnr -o LABEL "$bootdev" || echo invalid) == EMMC_BOOT ]] || die '启动分区卷标不匹配'
     [[ $(awk -v p="$shared" '$2==p {print $1}' /proc/mounts) == /dev/${disk}p4 ]] || die '共享分区未正确挂载'
-    [[ $(lsblk -dn -o FSTYPE "$root") == btrfs ]] || die '当前根分区不是 Btrfs'
+    [[ $(lsblk -dnr -o FSTYPE "$root" || echo invalid) == btrfs ]] || die '当前根分区不是 Btrfs'
     [[ -f /etc/n1-build/source-commit && -f /etc/n1-build/upgrade-abi ]] || die '当前系统不支持此操作'
     [[ $(cat /etc/n1-build/upgrade-abi) == 1 ]] || die '当前系统的配置格式不受支持'
     # Never repartition an old layout automatically.
-    [[ $(cat /sys/class/block/${disk}p2/start) -ge 1638400 ]] || die '分区布局不受支持，请从 U 盘重新安装'
+    [[ $(cat /sys/class/block/$disk/queue/logical_block_size) == 512 ]] || die '分区布局不受支持，请从 U 盘重新安装'
     local part begin count previous=0 limit
     limit=$(cat /sys/class/block/$disk/size)
+    [[ $limit =~ ^[1-9][0-9]{0,11}$ ]] || die '分区范围异常，已停止操作'
     for part in 1 2 3 4; do
         begin=$(cat /sys/class/block/${disk}p${part}/start)
         count=$(cat /sys/class/block/${disk}p${part}/size)
+        [[ $begin =~ ^[1-9][0-9]{0,11}$ && $count =~ ^[1-9][0-9]{0,11}$ ]] || die '分区范围异常，已停止操作'
         [[ $begin -ge $previous && $count -gt 0 && $((begin+count)) -le $limit ]] || die '分区范围异常，已停止操作'
+        # Retain the legacy safety floor, without requiring identical slot sizes.
+        if [[ $part == 2 ]] && ((begin < 1638400)); then
+            die '分区布局不受支持，请从 U 盘重新安装'
+        fi
         previous=$((begin+count))
     done
     # Status remains readable while the worker reformats the inactive slot.
     if [[ "${1:-}" != status ]]; then
-        [[ -b "$target" && $(lsblk -dn -o FSTYPE "$target") == btrfs ]] || die '备用根分区不受支持'
+        [[ -b "$target" && $(lsblk -dnr -o FSTYPE "$target" || echo invalid) == btrfs ]] || die '备用根分区不受支持'
     fi
     lock=/var/lock/n1-upgrade
     mkdir -p /var/lock
@@ -87,8 +93,8 @@ close_image() {
 
 require_shared_space() {
     local required=$1 free
-    free=$(df -Pk "$stage" | awk 'NR==2 {print $4}') || die '无法读取共享分区剩余空间'
-    [[ "$free" =~ ^[0-9]+$ ]] || die '无法读取共享分区剩余空间'
+    free=$(df -Pk "$stage" | awk 'NR==2 {print $4} END {if(NR!=2) exit 1}') || die '无法读取共享分区剩余空间'
+    [[ "$free" =~ ^[0-9]{1,12}$ ]] || die '无法读取共享分区剩余空间'
     (( free*1024 >= required )) ||
         die "共享分区空间不足。至少需要 $(((required+1048575)/1048576)) MiB，当前可用 $((free/1024)) MiB。"
 }
@@ -181,25 +187,32 @@ validate_payload() {
     check_capacity "${1:-upgrade}"
 }
 
+n1_target_bytes() {
+    local bytes
+    bytes=$(lsblk -bdnr -o SIZE "$target") || return 1
+    [[ $bytes =~ ^[1-9][0-9]{0,11}$ ]] || return 1
+    printf '%s\n' "$bytes"
+}
+
 check_capacity() {
     local targetbytes boot_total boot_used usage required name size
-    targetbytes=$(lsblk -bdn -o SIZE "$target")
-    usage=$(df -Pk /boot | awk 'NR==2 {print $2, $3}') || die '无法读取启动分区容量'
+    targetbytes=$(n1_target_bytes) || die '分区容量读取失败'
+    usage=$(df -Pk /boot | awk 'NR==2 {print $2, $3} END {if(NR!=2) exit 1}') || die '无法读取启动分区容量'
     read -r boot_total boot_used <<<"$usage"
-    [[ "$boot_total" =~ ^[0-9]+$ && "$boot_used" =~ ^[0-9]+$ &&
+    [[ "$boot_total" =~ ^[1-9][0-9]{0,11}$ && "$boot_used" =~ ^[0-9]{1,12}$ && $boot_used -le $boot_total &&
        $targetbytes -gt $((rootbytes+268435456)) && $((boot_total*1024)) -gt $((bootbytes+8388608)) ]] ||
         die '目标分区容量不足'
-    # Reserve scratch space for the incoming BOOT and filesystem overhead.
-    required=$((bootbytes + 268435456))
-    if [[ "$1" != staged ]]; then
-        required=$((required + boot_used*1024))
-        # Reset reuses the verified archive already on P4.
-        if [[ "$1" != reset ]]; then
-            for name in "${factory_files[@]}"; do
-                size=$(stat -c %s "$payload/$name") || die '无法读取出厂归档大小'
-                required=$((required + size))
-            done
-        fi
+    # The disk image and new-boot tree never coexist. At the first peak
+    # only the six staged files must fit. Check BOOT scratch again later.
+    required=268435456
+    if [[ "$1" == upgrade ]]; then
+        for name in "${factory_files[@]}"; do
+            size=$(stat -c %s "$payload/$name") || die '无法读取出厂归档大小'
+            [[ $size =~ ^[0-9]{1,12}$ ]] || die '无法读取出厂归档大小'
+            required=$((required + size))
+        done
+    else
+        required=$((required + bootbytes))
     fi
     require_shared_space "$required"
 }
@@ -207,7 +220,7 @@ check_capacity() {
 inspect() {
     local expected=${1:-} upload_stamp
     [[ -f "$upload" && ! -L "$upload" ]] || die '请先上传固件'
-    rm -f "$stage/image-cache"
+    rm -f "$stage/image-cache" "$stage/apk-state"
     upload_stamp=$(file_stamp "$upload")
     digest=$(sha256sum "$upload" | awk '{print $1}')
     [[ -z "$expected" || "$expected" == "$digest" ]] || die '文件在校验后发生变化，请重新上传'
@@ -243,6 +256,24 @@ reuse_image() {
     check_capacity upgrade
 }
 
+# Serialize the live APK database independently of the staged --root database.
+guard_live_packages() {
+    local action=$1 live=${2:-} db snapshot
+    db=$live/lib/apk/db
+    [[ ! -L "$db/lock" && ( ! -e "$db/lock" || -f "$db/lock" ) ]] || die '软件包清单无法识别'
+    exec 7>>"$db/lock" && flock -n 7 || die '系统维护任务正在进行，请稍后再试'
+    [[ -s "$live/etc/apk/world" && -f "$live/etc/apk/world" && ! -L "$live/etc/apk/world" &&
+       -s "$db/installed" && -f "$db/installed" && ! -L "$db/installed" ]] || die '软件包清单无法识别'
+    snapshot=$(sha256sum "$live/etc/apk/world" "$db/installed") || die '软件包清单无法识别'
+    if [[ "$action" == check ]]; then
+        rm -f -- "$stage/apk-state"
+        printf '%s\n' "$snapshot" >"$stage/apk-state"
+    else
+        [[ -f "$stage/apk-state" && ! -L "$stage/apk-state" &&
+           $(cat "$stage/apk-state") == "$snapshot" ]] || die '软件包已更改，请重新校验固件。'
+    fi
+}
+
 check_software() {
     package_count=0
     [[ "$1" == keep ]] || return 0
@@ -258,23 +289,46 @@ prepare_software() {
     prepared_root=''
     package_count=0
     if [[ "$1" == keep ]]; then
-        # Preflight before formatting the inactive rootfs. Fail closed if the
-        # current independently updated Carbon is newer than this image.
-        n1_check_carbon_transition / "$image_root"
-        n1_check_proxy_transition / "$image_root"
-        n1_prepare_packages / "$image_root" "$stage" "$rootbytes"
+        local base=$stage/prepared-root
+        n1_extract_package_root "$payload" "$stage" "$rootbytes"
+        n1_check_carbon_transition / "$base"
+        n1_check_proxy_transition / "$base"
+        n1_prepare_packages / "$base" "$stage" "$rootbytes" "$payload"
+        if [[ -n "$prepared_root" ]]; then n1_check_proxy_transition / "$base"; fi
     fi
     if [[ -n "$prepared_root" ]]; then
         local bytes capacity
         bytes=$(du -sk "$prepared_root"/{root,etc,bin,sbin,lib,opt,usr,www} | awk '{s+=$1} END {printf "%.0f",s*1024}')
-        capacity=$(lsblk -bdn -o SIZE "$target")
+        capacity=$(n1_target_bytes) || die '分区容量读取失败'
         [[ $capacity -gt $((bytes+268435456)) ]] || die '恢复软件后超过系统分区容量，已停止升级'
+    fi
+}
+
+check_setting_node() {
+    local base=$1 name=$2 kind=$3 role=$4 remaining=$2 part prefix=$1
+    while [[ "$remaining" == */* ]]; do
+        part=${remaining%%/*}; remaining=${remaining#*/}; prefix="$prefix/$part"
+        [[ ! -L "$prefix" && ( ! -e "$prefix" || -d "$prefix" ) ]] ||
+            die "配置路径包含符号链接或非目录组件：$name"
+    done
+    prefix="$base/$name"
+    [[ ! -L "$prefix" ]] || die "配置路径不允许使用符号链接：$name"
+    if [[ ! -e "$prefix" ]]; then
+        [[ "$role" == target ]] || die "配置文件已不存在：$name"
+        return 0
+    fi
+    if [[ "$kind" == d ]]; then
+        [[ -d "$prefix" ]] || die "配置目录类型冲突：$name"
+    else
+        [[ -f "$prefix" && "$(stat -c %h "$prefix")" == 1 && ! -u "$prefix" && ! -g "$prefix" ]] ||
+            die "配置文件类型、权限或硬链接冲突：$name"
     fi
 }
 
 preserve() {
     local path manifest ignored file owner uid gid account other
-    local account_root=${prepared_root:-$image_root}
+    local account_root=$stage/prepared-root kind
+    local -A selected=()
     local -A users=([0]=1) groups=([0]=1) registered=()
     # Keep settings, certificates and keys; never copy init scripts, package
     # databases, old binaries, fstab or the complete passwd/group files.
@@ -347,7 +401,7 @@ preserve() {
             ''|/*|.|..|*/.|*/..|*//*|*/./*|../*|*/../*) die '备份路径不安全' ;;
         esac
         case "$file" in
-            etc/config/fstab|etc/fstab|etc/rc.common|etc/rc.local*|etc/n1-build*|etc/apk/world|etc/apk/arch|\
+            etc/openwrt_*|etc/flippy-openwrt-release|etc/config/fstab|etc/fstab|etc/rc.common|etc/rc.local*|etc/n1-build*|etc/apk/world|etc/apk/arch|\
             etc/apk/config|etc/apk/repositories.d/distfeeds.list|etc/passwd|etc/group|etc/shadow|\
             etc/banner|etc/profile*|etc/inittab|etc/init.d*|etc/rc.d*|etc/uci-defaults*|etc/hotplug.d*|\
             etc/modules*|etc/modprobe.d*|bin*|sbin*|lib*|usr/bin*|usr/sbin*|usr/libexec/n1*|\
@@ -369,7 +423,13 @@ preserve() {
             cmp -s "/$file" "$account_root/$file" || die "软件源密钥冲突：$file"
         fi
         if [[ "$file" == usr/lib/* && ${registered[$file]:-0} != 1 ]]; then continue; fi
-        [[ "$file" != *$'\n'* && "$file" != *$'\t'* ]] || die '备份路径不安全'
+        [[ ! "$file" =~ [[:cntrl:]] && "$file" != *\\* ]] || die '备份路径不安全'
+        [[ ${selected[$file]:-0} == 0 ]] || continue
+        selected[$file]=1
+        kind=f
+        [[ ! -d "/$file" ]] || kind=d
+        check_setting_node "" "$file" "$kind" source
+        check_setting_node "$account_root" "$file" "$kind" target
         owner=$(stat -c '%u:%g' "/$file")
         uid=${owner%:*}; gid=${owner#*:}
         if [[ ${users[$uid]:-0} == 0 ]]; then
@@ -387,6 +447,8 @@ preserve() {
         printf '%s\0' "$file" >>"$stage/settings.list0"
     done <"$stage/settings.scan"
     rm -f "$stage/settings.scan"
+    (cd / && xargs -0 -r getfattr -h -d -m '^(user[.]|system[.]posix_acl_)' -- <"$stage/settings.list0") >"$stage/settings-xattrs" ||
+        die '读取配置文件扩展属性失败'
     tar --null --no-recursion -czpf "$stage/settings.tar.gz" -C / -T "$stage/settings.list0"
     awk -F: '$1=="root" {print; n++} END {if(n!=1)exit 1}' /etc/shadow >"$stage/root.shadow"
     n1_save_services / "$stage/services.list"
@@ -397,8 +459,8 @@ preserve() {
         bytes=$rootbytes
     fi
     config_bytes=$(tar -tvzf "$stage/settings.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
-    capacity=$(lsblk -bdn -o SIZE "$target")
-    [[ $capacity -gt $((bytes+config_bytes+67108864)) ]] || die '软件与配置超过系统分区容量，已停止升级'
+    capacity=$(n1_target_bytes) || die '分区容量读取失败'
+    [[ $capacity -gt $((bytes+config_bytes+268435456)) ]] || die '软件与配置超过系统分区容量，已停止升级'
 }
 
 n1_load_engine() {
@@ -499,6 +561,8 @@ stage_incoming_payload() {
     rm -f -- "$stage/image.img" "$stage/image-cache" "$stage/apk-state"
     sync
     payload=$dest
+    n1_factory_verify "$payload" "$commit" "$incoming_revision" "$incoming_kernel" "$version" ||
+        die '出厂文件校验失败'
 }
 
 install() {
@@ -522,11 +586,13 @@ install() {
         bootbytes=$(tar -tvzf "$payload/boot.tar.gz" | awk '{s+=$3} END {printf "%.0f",s}')
         check_capacity reset
     else
+        if [[ "$keep" == keep ]]; then guard_live_packages start; fi
         reuse_image "$expected"
         # A future target must understand the persistent transaction it boots.
         n1_upgrade_target_identity
         check_build_transition "$n1_running_revision" "$n1_running_kernel"
         set_phase preparing
+        stage_incoming_payload
         prepare_software "$keep"
         if [[ "$keep" == keep ]]; then
             preserve
@@ -534,8 +600,8 @@ install() {
             # writer input; the temporary config comparison tree is no longer needed.
             [[ -n "$prepared_root" ]] || rm -rf -- "$stage/prepared-root"
         fi
-        stage_incoming_payload
     fi
+    if [[ $operation == upgrade ]]; then check_capacity staged; fi
     local uuid
     uuid=$(uuidgen)
     n1_tx_uuid "$uuid" || die '固件版本信息不正确'
@@ -573,7 +639,10 @@ install() {
     echo awaiting >"$stage/state"
     sync
     sleep 3
-    /sbin/reboot || die '新固件已写入，自动重启失败，请手动重启。'
+    if ! /sbin/reboot; then
+        reboot_failed=1
+        die '新固件已写入，自动重启失败，请手动重启。'
+    fi
 }
 
 record_failure() {
@@ -637,7 +706,7 @@ finish() {
             rm -f -- "$stage/image.img" "$stage/image-cache" || cleanup_ok=0
         fi
         rm -rf -- "$stage/incoming-factory" "$stage/prepared-root" "$stage/new-boot" "$stage/next" || cleanup_ok=0
-        rm -f -- "$stage/settings.tar.gz" "$stage/root.shadow" "$stage/settings.scan" || cleanup_ok=0
+        rm -f -- "$stage/settings.tar.gz" "$stage/root.shadow" "$stage/settings.scan" "$stage/settings.list0" "$stage/settings-xattrs" "$stage/package-xattrs" "$stage/services.list" || cleanup_ok=0
     fi
     if [[ $cleanup_ok != 1 ]]; then
         hold_upgrade
@@ -648,6 +717,10 @@ finish() {
     fi
     if [[ $result != 0 ]]; then
         record_failure
+        if [[ $cleanup_ok == 1 && ${reboot_failed:-0} == 1 ]]; then
+            # Bind only this reboot failure to its transaction and exact error.
+            sha256sum "$tx/record" "$stage/error" >"$stage/reboot-failed" && sync
+        fi
         echo failed >"$stage/state"
     fi
     exit "$result"
@@ -663,6 +736,7 @@ check_image() {
     n1_load_engine
     n1_upgrade_target_identity
     check_build_transition "$(cat /etc/n1-build/build-revision)" "$(uname -r)"
+    if [[ "$keep" == keep ]]; then guard_live_packages check; fi
     check_software "$keep"
     local default_ip=''
     if [[ "$keep" == clean ]]; then
@@ -686,6 +760,7 @@ run_worker() {
     trap finish EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
+    reboot_failed=0
     worker_error=$stage/error
     # The validated parent paths and cleanup trap are already in place.
     # Recheck the layout without replacing the parent's cleanup targets.
@@ -758,7 +833,7 @@ main() {
             # Open the log synchronously. Fork the shell with fd 9 already
             # locked, without a second exec or a gap in lock ownership.
             trap 'echo failed >"$stage/state"' EXIT
-            rm -f "$stage/error"
+            rm -f "$stage/error" "$stage/awaiting-uuid" "$stage/reboot-failed"
             exec 8>"$stage/upgrade.log"
             printf '%s\n' validating >"$stage/phase"
             echo "$state" >"$stage/state"

@@ -82,6 +82,40 @@ n1_runtime_mount(){ [[ "$3" == /dev/mmcblk2p4 ]]; }
         (self.tx/'root-ready').write_text('invalid\n')
         self.fail(reboot())
 
+    def test_manual_reboot_recovers_only_matching_failure(self):
+        self.ok(self.begin())
+        self.ok(self.write())
+        self.ok(self.switch())
+        stage = self.base/'progress'
+        stage.mkdir()
+        for name, value in [('state','failed'), ('phase','rebooting'), ('error','reboot failed'),
+                            ('awaiting-uuid',boot.U3)]:
+            (stage/name).write_text(value)
+        proof = subprocess.check_output(['sha256sum',self.tx/'record',stage/'error'])
+        (stage/'reboot-failed').write_bytes(proof)
+        def finish():
+            return self.call('n1_runtime_finish_status',stage,boot.U3,'confirmed',self.tx)
+        self.fail(self.confirm(bootid=tx.BOOTID))
+        self.fail(self.confirm(revision='r99 · aaaaaaa'))
+        self.fail(self.confirm(inject='n1_tx_runtime_ready(){ return 1; }'))
+        self.fail(finish())
+        self.ok(self.confirm())
+        for name, replacement in [('error','later failure'), ('phase','writing'), ('reboot-failed','stale')]:
+            original = (stage/name).read_bytes()
+            (stage/name).write_text(replacement)
+            self.ok(finish())
+            self.assertEqual((stage/'state').read_text(),'failed')
+            (stage/name).write_bytes(original)
+        (stage/'awaiting-uuid').write_text(boot.U2)
+        self.fail(finish())
+        (stage/'awaiting-uuid').write_text(boot.U3)
+        self.ok(finish())
+        self.assertEqual((stage/'state').read_text().strip(),'done')
+        self.assertFalse((stage/'reboot-failed').exists())
+        (stage/'state').write_text('failed')
+        self.ok(finish())
+        self.assertEqual((stage/'state').read_text(),'failed')
+
     def test_completion_only_updates_matching_awaiting_state(self):
         stage = self.base/'progress'
         stage.mkdir()

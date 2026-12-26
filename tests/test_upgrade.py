@@ -172,6 +172,7 @@ umount() { [[ "$1" == "$stage/"* ]]; }
     check_worker = '''
 layout() { lock=$stage/lock; root=old-root; }
 check_software() { package_count=0; }
+guard_live_packages() { :; }
 n1_load_engine() { :; }
 n1_upgrade_target_identity() { incoming_revision='r26 · aaaaaaa'; incoming_kernel=6.18.69-flippy-95+; }
 check_build_transition() { :; }
@@ -198,21 +199,25 @@ check_build_transition() { :; }
     assert (stage / 'check-mode').read_text().strip() == 'keep'
     result = run('lsblk() { echo 1024; }; reuse_image "$3"', checksum(upload))
     assert result.returncode != 0, 'Reuse must recheck target capacity'
-    # At exactly 256 MiB reserve plus 1 MiB used on BOOT, only a
-    # hard-linked reset fits. A staged copy should not be counted twice.
+    for output in ('echo "    512"', 'echo 123abc', 'echo 512; echo 512', 'echo 512; return 1', 'return 1'):
+        assert run('lsblk() { '+output+'; }; n1_target_bytes').returncode != 0
+    assert run('lsblk() { echo 1610612736; }; n1_target_bytes').returncode == 0
+    # The image phase only needs one archive plus reserve. Later, BOOT
+    # scratch uses released image space and must not count that archive again.
     budget = r"""
 df() { printf 'header\nfixture 4194304 1024 263168 1%% /fixture\n'; }
 rootbytes=1024; bootbytes=0; payload=$source_root/.factory
 """
-    result = run(budget + 'N1_LANG=en; check_capacity upgrade')
+    assert run(budget + 'bootbytes=2097152; check_capacity upgrade').returncode == 0
+    result = run(budget + 'N1_LANG=en; bootbytes=2097152; check_capacity staged')
     assert result.returncode and 'Required: 258 MiB. Available: 257 MiB.' in result.stderr, result.stderr
     assert run(budget + 'check_capacity reset').returncode == 0
     result = run(budget + 'require_shared_space $((768*1024*1024))')
     assert result.returncode and '至少需要 768 MiB' in result.stderr
-    result = run(budget + 'check_capacity upgrade')
+    result = run(budget + 'bootbytes=2097152; check_capacity staged')
     assert result.returncode != 0 and '当前可用 257 MiB' in result.stderr
     assert run(budget + 'bootbytes=1048576; check_capacity staged').returncode == 0
-    assert run(budget + 'bootbytes=1; check_capacity reset').returncode != 0
+    assert run(budget + 'bootbytes=1048577; check_capacity reset').returncode != 0
     assert run(budget + 'df() { return 1; }; check_capacity reset').returncode != 0
     boot_id.write_text('boot-id-2\n')
     assert run('reuse_image "$3"', checksum(upload)).returncode != 0, 'Reboot invalidates staged image'
@@ -315,7 +320,10 @@ unmount_loop_auto
     selection = selection.replace('n1_is_base_key / ', 'n1_is_base_key "$oldroot" ')
     selection = selection.replace('/etc/shadow', '"$oldroot"/etc/shadow').replace('-C / --', '-C "$oldroot" --')
     selection = selection.replace('-C / -T', '-C "$oldroot" -T')
-    runtime.write_text(runtime_source[:start] + selection + runtime_source[end:])
+    selection = selection.replace('check_setting_node ""', 'check_setting_node "$oldroot"')
+    selection = selection.replace('(cd / && xargs', '(cd "$oldroot" && xargs')
+    runtime.write_text(runtime_source[:start] + selection + runtime_source[end:].replace(
+        'guard_live_packages start;', 'guard_live_packages start "$oldroot";'))
     homeproxy_files = [
         'etc/homeproxy/certs/client.key', 'etc/homeproxy/ruleset/local.srs',
         'etc/homeproxy/rules/custom.json', 'etc/homeproxy/userlist',
@@ -358,9 +366,32 @@ unmount_loop_auto
         'usr/lib/lua/luci/i18n/n1.zh-cn.lmo': 'old translations\n',
     }.items():
         write(oldroot / name, content)
+    write(oldroot/'lib/apk/db/installed', 'fixture')
+    os.setxattr(oldroot/'etc/config/homeproxy', 'user.n1-test', b'kept')
     (oldroot / 'etc/init.d/cron').chmod(0o755)
     (oldroot / 'etc/rc.d').mkdir()
     (oldroot / 'etc/rc.d/S50cron').symlink_to('../init.d/cron')
+    # Both source and target must be safe before any inactive-root write.
+    config = oldroot/'etc/config'
+    link = config/'linked'
+    link.symlink_to(config/'homeproxy')
+    (config/'alias').symlink_to(config, target_is_directory=True)
+    (config/'pipe').parent.mkdir(exist_ok=True)
+    os.mkfifo(config/'pipe')
+    os.link(config/'homeproxy',config/'hardlink')
+    for path,kind in [('linked','f'),('alias/network','f'),('hardlink','f'),('pipe','f'),('network','d')]:
+        for role in ('source','target'):
+            assert run(f'check_setting_node "{config}" "{path}" {kind} {role}').returncode != 0
+    for name in ('alias','linked','pipe','hardlink'):
+        (config/name).unlink()
+    assert run(f'check_setting_node "{config}" homeproxy f target').returncode == 0
+    assert run(f'guard_live_packages check "{oldroot}"; exec 7>&-; guard_live_packages start "{oldroot}"').returncode == 0
+    with (oldroot/'lib/apk/db/lock').open('a') as db_lock:
+        import fcntl
+        fcntl.flock(db_lock,fcntl.LOCK_EX)
+        assert run(f'guard_live_packages check "{oldroot}"').returncode != 0
+    assert run(f'guard_live_packages check "{oldroot}"; exec 7>&-; echo updated >>"{oldroot}/etc/apk/world"; guard_live_packages start "{oldroot}"').returncode != 0
+    write(oldroot/'etc/apk/world','base\n')
     base_env = re.sub(r'(?m)^(KERNEL_RELEASE|N1_SYSTEM)=.*$', '', rootfiles[build_env_path])
     rootfiles.update({'etc/n1-build/transaction-abi':'1', 'etc/rc.local.orig':'exit 0',
                       'etc/rc.d/fixture':'ok','lib/apk/db/installed':'fixture', 'etc/config/network':'config',
@@ -376,7 +407,7 @@ unmount_loop_auto
     selector=('LINUX=/zImage\nINITRD=/uInitrd\nFDT=/dtb/amlogic/meson-gxl-s905d-phicomm-n1.dtb\n'
               f'APPEND=root=UUID={old_uuid} rootfstype=btrfs rootflags=compress=zstd:1 resume=UUID=other\n')
     for mode in ['clean','reset','reset-corrupt','reset-mismatch','keep','keep-package','keep-downgrade',
-                 'keep-feed-conflict','keep-scan-error','package-failure','owner-failure','late-full',
+                 'keep-feed-conflict','keep-db-changed','keep-scan-error','package-failure','owner-failure','late-full',
                  'root-failure','fs-failure','boot-failure','pending-restore','pending-reboot',
                  'reboot-failure','duplicate-root','kernel-downgrade','copy-failure']:
         for path in [live_boot,stage/'new-root',stage/'new-boot',stage/'boot-backup',stage/'tx',stage/'store']:
@@ -391,6 +422,9 @@ unmount_loop_auto
         bootfiles['./uEnv.txt']=selector.rstrip()+(' root=UUID=conflict' if mode=='duplicate-root' else '')+'\n'
         rootfiles[build_env_path]=base_env+f'\nN1_SYSTEM=immortalwrt\nKERNEL_RELEASE={kernel}\n'
         write(image_root / build_env_path, rootfiles[build_env_path])
+        rootfiles.pop('etc/apk/repositories.d/customfeeds.list', None)
+        if mode == 'keep-feed-conflict':
+            rootfiles['etc/apk/repositories.d/customfeeds.list'] = 'https://new.example/feed\n'
         reset()
         target_feed = image_root / 'etc/apk/repositories.d/customfeeds.list'
         if mode == 'keep-feed-conflict':
@@ -460,7 +494,7 @@ stat() {
         if [[ "$mode" == owner-failure ]]; then echo 4242:0; else echo 0:0; fi
     else command stat "$@"; fi
 }
-setfattr() { echo attributes >>"$stage/calls"; }
+setfattr() { echo attributes >>"$stage/calls"; command setfattr "$@"; }
 sync() { :; }
 btrfs() {
     if [[ "$1 $2" == 'subvolume create' ]]; then mkdir -p "$3";
@@ -489,10 +523,8 @@ elif [[ "$mode" == keep-package ]]; then
     prepare_software() {
         prepared_root=$stage/prepared-root
         mkdir -p "$prepared_root"/{root,etc,bin,sbin,lib,opt,usr,www}
-        cp -a "$image_root/lib/." "$prepared_root/lib/"
-        cp -a "$image_root/etc/." "$prepared_root/etc/"
-        cp -a "$image_root/www/." "$prepared_root/www/"
-        cp -a "$image_root/usr/." "$prepared_root/usr/"
+        [[ ! -e "$stage/image.img" && -z $image_root && -z $image_loop ]]
+        tar -xzpf "$payload/rootfs.tar.gz" -C "$prepared_root"
         mkdir -p "$prepared_root/usr/bin"
         echo restored >"$prepared_root/usr/bin/extra-app"
         echo defaults >"$prepared_root/etc/config/extra-app"
@@ -515,6 +547,9 @@ fi
 inspect "$3"
 close_image
 expand_image() { return 91; }
+guard_live_packages check "$oldroot"
+exec 7>&-
+if [[ $mode == keep-db-changed ]]; then echo changed >>"$oldroot/lib/apk/db/installed"; fi
 if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; else install clean "$3"; fi
 '''
         (stage / 'calls').unlink(missing_ok=True)
@@ -544,6 +579,7 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
             assert new_uuid in (installed/'etc/config/fstab').read_text()
             assert not (installed/'etc/modules.d/old-module').exists()
             if mode.startswith('keep'):
+                assert os.getxattr(installed/'etc/config/homeproxy','user.n1-test') == b'kept'
                 assert 'cron enable' in calls
                 assert (installed / 'etc/rc.common').read_text() == 'new service helper\n'
                 assert (installed / 'etc/extra-prefs/local').read_text() == 'keep directory settings\n'
@@ -580,6 +616,10 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
             assert result.returncode != 0, (mode,result.stderr)
             if mode in ('keep-downgrade','kernel-downgrade'):
                 assert '降级' in result.stderr, result.stderr
+            if mode == 'keep-db-changed':
+                assert '软件包已更改' in result.stderr
+            if mode == 'reboot-failure':
+                assert (stage/'reboot-failed').is_file() and (stage/'state').read_text().strip()=='failed'
             if mode == 'keep-scan-error':
                 assert '配置文件清单读取失败' in result.stderr
                 assert not (stage/'settings.scan').exists()
@@ -736,6 +776,7 @@ exit 0
         'proc/device-tree/model': 'Phicomm N1\0',
         'etc/n1-build/source-commit': COMMIT,
         'etc/n1-build/upgrade-abi': '1\n',
+        'sys/class/block/mmcblk2/queue/logical_block_size': '512',
         'sys/class/block/mmcblk2/size': '16384000',
     }.items():
         write(fixture / name, content)
@@ -781,6 +822,10 @@ echo "$target"
     assert layout(fstype='').returncode != 0
     assert layout('/dev/sda2').returncode != 0
     assert layout(boot='/dev/mmcblk1p1').returncode != 0
+    for value in ('1638399','1638400junk','1638400\n1638400'):
+        write(fixture / 'sys/class/block/mmcblk2p2/start',value)
+        assert layout().returncode != 0
+    write(fixture / 'sys/class/block/mmcblk2p2/start','1638400')
     write(fixture / 'sys/class/block/mmcblk2p3/start', '2000000')
     assert layout().returncode != 0
     write(fixture / 'sys/class/block/mmcblk2p3/start', '4259840')

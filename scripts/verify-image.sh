@@ -28,6 +28,7 @@ if ! mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 "${loop}p2" "$temp/root"
 fi
 mount -o ro "${loop}p1" "$temp/boot"
 root="$temp/root"
+python3 "$project/scripts/n1_layout.py" "$temp/n1.img" "$root"
 python3 "$project/scripts/audit_autoload.py" "$root" "$KERNEL_RELEASE" "$project/dist/autoload-audit.json"
 # The USB installer must use verified factory content, not the live USB root.
 cmp "$project/files/common/usr/libexec/n1/install-checks.sh" "$root/usr/libexec/n1/install-checks.sh"
