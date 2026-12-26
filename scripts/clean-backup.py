@@ -121,6 +121,29 @@ messages = {
 for old, new in messages.items():
     assert old in s, f'Unknown backup message: {old}'
     s = s.replace(old, new)
+# Keep the help in sync with the pinned Flippy option dispatcher.
+options = {
+    'b': ('backup', '备份配置'),
+    'r': ('restore', '恢复配置并重启'),
+    'g': ('gen_fstab', '生成挂载配置'),
+    'p': ('print_list', '显示备份文件列表'),
+    'l': ('list_snapshot', '列出快照'),
+    'c': ('create_snapshot', '创建快照'),
+    'R': ('restore_snapshot', '恢复快照'),
+    'd': ('delete_snapshot', '删除快照'),
+    'm': ('migrate_snapshot', '迁移快照'),
+    's': ('snapshot_help', '查看快照帮助'),
+    'h': ('help', '显示帮助'),
+    'q': ('quit', '退出'),
+}
+dispatcher = s[s.index("getopts 'brgplcRmsdhq' opts"):]
+start = s.index('print_help() {')
+end = s.index('\nmenu() {', start)
+lines = ['print_help() {', '    echo "用法：openwrt-backup [选项]"']
+for flag, (action, label) in options.items():
+    assert f'{flag} | {action})' in dispatcher
+    lines.append(f"    printf '  -{flag}  %s\\n' \"{label}\"")
+s = s[:start] + '\n'.join(lines + ['    exit 0', '}', '']) + s[end:]
 helper = Path(__file__).with_name('restore-config.sh').read_text()
 assert s.count('\ngen_fstab() {') == 1
 assert '        cd /\n        n1_restore_config' in s

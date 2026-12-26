@@ -137,6 +137,14 @@ if [ "$action" = disable ]; then rm -f "$TEST_RC"/K??"${initscript##*/}"; fi
             # Run only the generated backup function with discovery disabled.
             vendor = (root / 'usr/sbin/openwrt-backup').read_text()
             helper = vendor[:vendor.index('VERSION=')]
+            help_fn = vendor[vendor.index('print_help() {'):vendor.index('\nmenu() {')]
+            help_text = subprocess.check_output(['bash', '-c', helper + help_fn + '\nprint_help'],
+                                                env=env, text=True)
+            options = dict(line.split(None, 1) for line in help_text.splitlines()[1:])
+            assert set(options) == {'-' + opt for opt in 'brgplcRmsdhq'}
+            assert options['-s'] == ('查看快照帮助' if lang == 'zh-cn' else 'Show snapshot help')
+            assert options['-R'] == ('恢复快照' if lang == 'zh-cn' else 'Restore a snapshot')
+            assert options['-m'] == ('迁移快照' if lang == 'zh-cn' else 'Migrate a snapshot')
             functions = vendor[vendor.index('backup() {'):vendor.index('restore() {')]
             functions = functions.replace('/usr/libexec/n1/backup discover', 'false')
             result = subprocess.run(['bash', '-c', helper + functions + '\nbackup'],
