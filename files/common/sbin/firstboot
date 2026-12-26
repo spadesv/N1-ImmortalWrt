@@ -21,7 +21,7 @@ while status=$(upgrade status); do
             reason=${status#*$'\nN1_ERROR: '}
             printf '%s\n' "${reason%%$'\n'*}" >&2
             exit 1 ;;
-        failed) echo '重置失败，请查看更新日志。' >&2; exit 1 ;;
+        failed) echo '重置未完成，请通过 SSH 查看日志。' >&2; exit 1 ;;
         *) echo '无法确认重置状态，请查看更新日志。' >&2; exit 1 ;;
     esac
 done

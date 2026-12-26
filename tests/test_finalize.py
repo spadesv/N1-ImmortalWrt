@@ -162,6 +162,7 @@ if [ "$1" = reset ]; then
     if [ "$MODE" = early ]; then echo 'N1_ERROR: early failure' >&2; exit 1; fi
     echo 192.0.2.1
 else
+    if [ "$MODE" = unknown ]; then echo unexpected; exit 0; fi
     echo failed
     if [ "$MODE" = late ]; then echo 'N1_ERROR: late failure'; echo 'internal detail'; fi
 fi
@@ -169,8 +170,10 @@ fi
             stub.chmod(0o755)
             reset = firstboot.replace('/usr/libexec/n1/upgrade', str(stub))
             for failure, msg in [('early', 'early failure'), ('late', 'late failure'),
-                                 ('empty', '重置失败，请查看更新日志。' if lang == 'zh-cn'
-                                  else 'Reset failed. Check the upgrade log.')]:
+                                 ('unknown', '无法确认重置状态，请查看更新日志。' if lang == 'zh-cn'
+                                  else 'Cannot determine the reset status. Check the upgrade log.'),
+                                 ('empty', '重置未完成，请通过 SSH 查看日志。' if lang == 'zh-cn'
+                                  else 'Factory reset could not finish. Check the log via SSH.')]:
                 result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + reset],
                                         input='yes\n', env=dict(env, MODE=failure),
                                         text=True, capture_output=True)
@@ -181,9 +184,9 @@ fi
             assert subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID='11'),text=True) == '11\n'
             manual = subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID=''),input='11\n',text=True)
             assert manual.startswith('models\n' + ('请选择设备型号：' if lang == 'zh-cn' else 'Select the device model: '))
-            progress = next(line for line in installer.splitlines() if '正在格式化启动分区' in line)
+            progress = next(line for line in installer.splitlines() if '格式化启动分区及两个系统分区' in line)
             output = subprocess.check_output(['bash','-c',helper+progress],env=env,text=True)
-            assert output.strip() == ('正在格式化启动分区…' if lang == 'zh-cn' else 'Formatting the boot partition…')
+            assert output.strip() == ('格式化启动分区及两个系统分区。' if lang == 'zh-cn' else 'Formatting the boot partition and both system partitions.')
         for name in ['S18n1-hardware', 'K89n1-hardware']:
             link = root / 'etc/rc.d' / name
             assert link.is_symlink() and link.resolve() == root / 'etc/init.d/n1-hardware'

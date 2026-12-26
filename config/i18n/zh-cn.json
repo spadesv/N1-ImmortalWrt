@@ -45,6 +45,7 @@
   "Checking the factory archive…": "正在校验出厂归档…",
   "Restoring factory settings…": "正在重置…",
   "Factory reset failed": "重置失败",
+  "Factory reset could not finish. Check the log via SSH.": "重置未完成，请通过 SSH 查看日志。",
   "After reboot, reconnect to %s.": "重启后，请使用 %s 重新连接。",
   "Shuts down the operating system of your device": "关闭设备上的系统",
   "Perform shutdown": "执行关机",

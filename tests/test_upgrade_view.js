@@ -151,7 +151,7 @@ async function test(keep, fail, targetAddress, expectedHost,
             if (writeFailure) {
                 assert.equal(modal.title, '重置失败');
                 assert.equal(textOf(modal.children[0]), writeFailure === 'no-reason'
-                    ? '请通过 SSH 查看更新日志。' : '写入校验未通过');
+                    ? '重置未完成，请通过 SSH 查看日志。' : '写入校验未通过');
                 assert.deepEqual(reconnects, []);
                 return;
             }

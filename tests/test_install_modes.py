@@ -118,9 +118,18 @@ class FactoryInstall(unittest.TestCase):
             run(0)
             self.assertEqual(proof.read_text().splitlines(), ['requested'] * 3)
 
+    def test_install_progress(self):
+        cleaned = module.clean(source)
+        for part, message in [(1, '启动文件安装完成。'), (2, '系统分区安装完成。')]:
+            self.assertEqual(cleaned.count(message), 1)
+            self.assertLess(cleaned.index('umount /mnt/${EMMC_NAME}p%d ||' % part),
+                            cleaned.index(message))
+        self.assertIn('echo "正在创建初始只读快照…"', cleaned)
+        self.assertNotIn('检查安装空间', cleaned)
+
     def test_unmount_before_destructive_operations(self):
         cleaned=module.clean(source)
-        self.assertIn('echo "分区完成。"\nn1_unmount_target\n',cleaned)
+        self.assertIn('echo "分区表写入完成。"\nn1_unmount_target\n',cleaned)
         lines=cleaned.splitlines()
         for i,line in enumerate(lines):
             if line.strip().startswith('mkfs.'):
@@ -218,8 +227,8 @@ PY
 
     def test_factory_extraction(self):
         cleaned=module.clean(source)
-        a=cleaned.index('        echo "正在安装出厂系统文件')
-        b=cleaned.index('        echo "系统文件安装完成。"',a)
+        a=cleaned.index('        echo "正在写入系统文件')
+        b=cleaned.index('        echo "系统文件写入完成。"',a)
         block=cleaned[a:b]
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp); factory=base/'factory'; target=base/'target'

@@ -68,7 +68,7 @@ n1_unmount_target
             '        tar -xzpf /.factory/boot.tar.gz || error_msg "出厂启动文件解压失败"\n        sha256sum -c /.factory/boot-files.sha256 >/dev/null || error_msg "启动文件校验失败"\n')
     a = source.index('        COPY_SRC=')
     b = source.index('        echo "Copy complete."', a)
-    source = source[:a] + '''        echo "正在安装出厂系统文件…"
+    source = source[:a] + '''        echo "正在写入系统文件…"
         tar -xzpf /.factory/rootfs.tar.gz || error_msg "出厂系统解压失败"
         sha256sum -c /.factory/system-files.sha256 >/dev/null || error_msg "系统文件校验失败"
         cp /.factory/SHA256SUMS etc/n1-build/factory.sha256 || error_msg "保存出厂校验清单失败"
@@ -123,6 +123,7 @@ n1_unmount_target
     # Check all target filesystems and leave no target mounted on success.
     replace('echo "Successful installed, please unplug the USB, re-insert the power supply to start the openwrt."',
             '''n1_mount_matches 4 btrfs || error_msg "共享分区挂载核验失败"
+echo "正在保存并校验出厂文件…"
 store=/mnt/${EMMC_NAME}p4/.n1-upgrade
 mkdir -m 700 "$store" "$store/factory-2" || error_msg "创建出厂归档目录失败"
 cp /.factory/{SHA256SUMS,boot-files.sha256,boot-mode,boot.tar.gz,rootfs.tar.gz,system-files.sha256} "$store/factory-2/" || error_msg "保存出厂归档失败"
@@ -151,39 +152,48 @@ echo "安装完成。请执行 poweroff 关机，等待系统停止后断电，�
         "[ /etc/model_database.txt ] file is missing.": "找不到设备型号数据库 /etc/model_database.txt。",
         "Input error, exit!": "设备型号无效，已停止安装。",
         "/boot/dtb/amlogic/${FDTFILE} does not exist!": "找不到设备树文件 /boot/dtb/amlogic/${FDTFILE}。",
-        "Backup bootloader -> [ BackupOldBootloader.img ] ... ": "正在备份引导程序至 BackupOldBootloader.img…",
+        "Backup bootloader -> [ BackupOldBootloader.img ] ... ": "备份原有引导程序…",
         "Backup bootloader complete.": "引导程序备份完成。",
-        "A total of [ $p ] old partitions on EMMC will be deleted": "即将删除 eMMC 上的 $p 个原有分区。",
-        "The fdisk partition fails, Please try again.": "eMMC 分区失败。",
-        "Partition complete.": "分区完成。",
+        "A total of [ $p ] old partitions on EMMC will be deleted": "重建 eMMC 分区（原有分区：$p）…",
+        "The fdisk partition fails, Please try again.": "分区表写入失败，请检查错误信息。",
+        "Partition complete.": "分区表写入完成。",
         "Write Mainline bootloader: [ ${MAINLINE_UBOOT} ]": "正在写入主线引导程序：${MAINLINE_UBOOT}",
         "Write Android bootloader: [ ${ANDROID_UBOOT} ]": "正在写入厂商引导程序：${ANDROID_UBOOT}",
         "Did not change the original bootloader.": "已保留原有引导程序。",
-        "Start creating file system ... ": "正在创建文件系统…",
-        "Create a boot file system ... ": "正在创建启动文件系统…",
-        "format boot partiton...": "正在格式化启动分区…",
-        "format rootfs1 partiton...": "正在格式化系统分区 1…",
-        "format rootfs2 partiton...": "正在格式化系统分区 2…",
-        "Wait for the boot file system to mount ... ": "正在等待启动分区挂载…",
-        "Not mounted successfully, try again ...": "挂载失败，正在重试…",
+        "Start creating file system ... ": "创建文件系统…",
+        "Create a boot file system ... ": "格式化启动分区及两个系统分区。",
+        "format boot partiton...": "  BOOT     · FAT32",
+        "format rootfs1 partiton...": "  ROOTFS1  · Btrfs",
+        "format rootfs2 partiton...": "  ROOTFS2  · Btrfs",
+        "Wait for the boot file system to mount ... ": "安装启动文件…",
+        "Not mounted successfully, try again ...": "正在等待目标分区挂载…",
         "Cannot mount the boot file system, give up!": "无法挂载启动分区，已停止安装。",
-        "Successfully mounted.": "挂载成功。",
-        "Successfully mounted": "挂载成功。",
-        "copy boot ...": "正在安装启动文件…",
-        "Edit uEnv.txt ...": "正在更新 uEnv.txt…",
+        "Successfully mounted.": "目标分区挂载成功。",
+        "Successfully mounted": "目标分区挂载成功。",
+        "copy boot ...": "正在写入启动文件…",
+        "Edit uEnv.txt ...": "正在配置启动参数…",
         "complete.": "完成。",
-        "Wait for the rootfs file system to mount ... ": "正在等待根分区挂载…",
+        "Wait for the rootfs file system to mount ... ": "安装系统文件…",
         "Cannot mount rootfs file system, give up!": "无法挂载根分区，已停止安装。",
-        "Create folder ... ": "正在创建目录…",
-        "Copy complete.": "系统文件安装完成。",
-        "Edit configuration file ...": "正在更新配置文件…",
-        "Create initial etc snapshot -> .snapshots/etc-000": "正在创建初始配置快照 .snapshots/etc-000…",
-        "Create a shared file system.": "正在创建共享分区文件系统…"
+        "Create folder ... ": "正在初始化根文件系统…",
+        "Copy complete.": "系统文件写入完成。",
+        "Edit configuration file ...": "正在配置挂载点…",
+        "Create initial etc snapshot -> .snapshots/etc-000": "正在创建初始只读快照…",
+        "Create a shared file system.": "创建共享分区并保存出厂文件…"
     }
     for original, translated in messages.items():
         literal = f'"{original}"'
         assert literal in source, f'Unknown installer message: {original}'
         source = source.replace(literal, f'"{translated}"')
+    # Follow N1-OpenWrt progress messages without its separate space-check stage.
+    # Only report completion after unmounting, and keep snapshot output on its own line.
+    replace('        echo "完成。"\n        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1',
+            '        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1')
+    replace('done\necho "完成。"\n\necho "安装系统文件…"',
+            'done\necho "启动文件安装完成。"\n\necho "安装系统文件…"')
+    replace('done\necho "完成。"\n\necho "创建共享分区并保存出厂文件…"',
+            'done\necho "系统分区安装完成。"\n\necho "创建共享分区并保存出厂文件…"')
+    replace('echo -n "正在创建初始只读快照…"', 'echo "正在创建初始只读快照…"')
     return source
 
 
