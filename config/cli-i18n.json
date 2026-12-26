@@ -274,5 +274,7 @@
   "正在保存并校验出厂文件…": "Saving and verifying factory files…",
   "启动文件安装完成。": "Boot files installed.",
   "系统分区安装完成。": "System partition installed.",
-  "重置未完成，请通过 SSH 查看日志。": "Factory reset could not finish. Check the log via SSH."
+  "重置未完成，请通过 SSH 查看日志。": "Factory reset could not finish. Check the log via SSH.",
+  "无法核验 HomeProxy 和 sing-box 版本，已停止更新。": "Unable to verify HomeProxy and sing-box versions. Upgrade aborted.",
+  "保留配置会将 $name 从 $old 降级到 $new，已停止更新。": "Retaining settings would downgrade $name from $old to $new. Upgrade aborted."
 }

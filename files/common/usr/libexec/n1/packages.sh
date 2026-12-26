@@ -86,6 +86,51 @@ n1_check_carbon_transition() {
     esac
 }
 
+n1_proxy_versions() {
+    local root=$1 field value name='' records
+    local -n versions_ref=$2
+    records=$(LC_ALL=C apk --root "$root" --no-network query --installed --from installed --fields name,version '*') || return 1
+    while read -r field value; do
+        case "$field" in
+            Name:) [[ -z $name && -n $value ]] || return 1; name=$value ;;
+            Version:)
+                [[ -n $name && -n $value ]] || return 1
+                case "$name" in
+                    base-files|luci-app-homeproxy|sing-box)
+                        [[ $value =~ ^[0-9][a-zA-Z0-9._+~-]*$ && ! -v versions_ref[$name] ]] || return 1
+                        versions_ref[$name]=$value ;;
+                esac
+                name='' ;;
+            '') ;;
+            *) return 1 ;;
+        esac
+    done <<<"$records"
+    [[ -z $name && -n ${versions_ref[base-files]:-} ]]
+}
+
+
+# Compare the installed APK databases, including independent updates outside world.
+n1_check_proxy_transition() {
+    local live=$1 image=$2 name compare old new
+    local -A current=() next=()
+    n1_proxy_versions "$live" current && n1_proxy_versions "$image" next ||
+        die '无法核验 HomeProxy 和 sing-box 版本，已停止更新。'
+    for name in luci-app-homeproxy sing-box; do
+        [[ -v next[$name] ]] || die '无法核验 HomeProxy 和 sing-box 版本，已停止更新。'
+        new=${next[$name]}
+        apk version -c "$new" >/dev/null || die '无法核验 HomeProxy 和 sing-box 版本，已停止更新。'
+        [[ -v current[$name] ]] || continue
+        old=${current[$name]}
+        apk version -c "$old" >/dev/null && compare=$(apk version -t "$old" "$new") ||
+            die '无法核验 HomeProxy 和 sing-box 版本，已停止更新。'
+        case "$compare" in
+            '>') die "保留配置会将 $name 从 $old 降级到 $new，已停止更新。" ;;
+            '='|'<') ;;
+            *) die '无法核验 HomeProxy 和 sing-box 版本，已停止更新。' ;;
+        esac
+    done
+}
+
 n1_list_extra_packages() {
     local live=$1 image=$2 line name base_names
     local -A base=()

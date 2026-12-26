@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 SpadesV
 set -Eeuo pipefail
 export LC_ALL=C
+[[ $# == 0 || ( $# == 1 && $1 == --preflight ) ]] || exit 2
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$project/scripts/lib.sh"
 [[ -n "${N1_RESOLVED_ENV:-}" ]] || {
@@ -77,16 +78,27 @@ grep -q '^CONFIG_TARGET_ROOTFS_TARGZ=y$' "$ib/.config"
 # be free to replace the package with a newer signed stable APK.
 # HomeProxy and sing-box continue to use this ImmortalWrt release's feeds.
 packages=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$project/config/common.packages" "$project/config/$N1_SYSTEM/packages.txt" | tr '\n' ' ')
-make -C "$ib" image PROFILE=generic PACKAGES="$packages" FILES="$ib/files" 2>&1 | tee "$output/imagebuilder.log"
+if [[ ${1:-} == --preflight ]]; then
+    # Disposable, unprivileged APK tree only. No postinst scripts or image.
+    # Never reuse this modified ImageBuilder in the actual build.
+    [[ $(grep -Fc '$(APK) add --arch' "$ib/Makefile") == 2 ]]
+    grep -Fq '$(FAKEROOT) $(STAGING_DIR_HOST)/bin/apk' "$ib/include/rootfs.mk"
+    sed -i 's/$(APK) add --arch/$(APK) add --usermode --arch/' "$ib/Makefile"
+    sed -i 's|$(FAKEROOT) $(STAGING_DIR_HOST)/bin/apk|$(STAGING_DIR_HOST)/bin/apk|' "$ib/include/rootfs.mk"
+    manifest="$output/preflight.manifest"
+    make --no-print-directory -s -C "$ib" manifest PROFILE=generic PACKAGES="$packages" >"$manifest"
+else
+    make -C "$ib" image PROFILE=generic PACKAGES="$packages" FILES="$ib/files" 2>&1 | tee "$output/imagebuilder.log"
 
-# Verify resolved package versions before packaging.
-manifest_dir="$ib/bin/targets/armsr/armv8"
-mapfile -t manifests < <(find "$manifest_dir" -maxdepth 1 -type f -name '*.manifest' | sort)
-[[ ${#manifests[@]} -eq 1 ]] || {
-    echo 'Expected exactly one ImageBuilder manifest' >&2
-    exit 1
-}
-manifest="${manifests[0]}"
+    # Verify resolved package versions before packaging.
+    manifest_dir="$ib/bin/targets/armsr/armv8"
+    mapfile -t manifests < <(find "$manifest_dir" -maxdepth 1 -type f -name '*.manifest' | sort)
+    [[ ${#manifests[@]} -eq 1 ]] || {
+        echo 'Expected exactly one ImageBuilder manifest' >&2
+        exit 1
+    }
+    manifest="${manifests[0]}"
+fi
 manifest_version() {
     awk -v pkg="$1" '$1 == pkg && $2 == "-" { print $3 }' "$manifest"
 }
@@ -126,13 +138,21 @@ for pkg in luci-app-ttyd luci-i18n-ttyd-zh-cn btrfs-progs pv dosfstools e2fsprog
     }
 done
 
-mapfile -t roots < <(find "$manifest_dir" -maxdepth 1 -type f -name '*rootfs.tar.gz' ! -name '*-targz-rootfs.tar.gz')
-[[ ${#roots[@]} -eq 1 ]] || { echo 'Expected exactly one rootfs archive' >&2; exit 1; }
-tree="$work/rootfs-audit"
-[[ ! -e "$tree" ]] || { echo "Fresh work directory required: $tree exists" >&2; exit 1; }
-mkdir -p "$tree"
-tar -xzpf "${roots[0]}" -C "$tree"
-python3 "$project/scripts/rootfs_attributes.py" "${roots[0]}" "$tree" "$output/rootfs-attributes.json"
+if [[ ${1:-} == --preflight ]]; then
+    targets=("$ib"/build_dir/target-*/root-armsr)
+    [[ ${#targets[@]} == 1 && -d ${targets[0]} ]]
+    tree=${targets[0]}
+    cp -a "$ib/files/etc/n1-build" "$tree/etc/"
+else
+    mapfile -t roots < <(find "$manifest_dir" -maxdepth 1 -type f -name '*rootfs.tar.gz' ! -name '*-targz-rootfs.tar.gz')
+    [[ ${#roots[@]} -eq 1 ]] || { echo 'Expected exactly one rootfs archive' >&2; exit 1; }
+    tree="$work/rootfs-audit"
+    [[ ! -e "$tree" ]] || { echo "Fresh work directory required: $tree exists" >&2; exit 1; }
+    mkdir -p "$tree"
+    tar -xzpf "${roots[0]}" -C "$tree"
+    python3 "$project/scripts/rootfs_attributes.py" "${roots[0]}" "$tree" "$output/rootfs-attributes.json"
+
+fi
 
 # Keep optional VPN and traffic-control drivers available for kernel requests
 # without adding them to the default boot workload.
@@ -143,6 +163,15 @@ python3 "$project/scripts/network_deps.py" "$tree" "$manifest"
 dummy="$tree/etc/modules.d/34-dummy"
 [[ "$(cat "$dummy")" == dummy ]] || { echo 'Unexpected kmod-dummy autoload entry' >&2; exit 1; }
 printf '%s\n' 'dummy numdummies=0' > "$dummy"
+
+# Check the selected Flippy kernel, never the generic ImageBuilder ABI.
+kernel="$project/.work/kernel-$KERNEL_VERSION.tar.gz"
+if [[ ! -f "$kernel" ]]; then
+    fetch "https://github.com/ophub/kernel/releases/download/kernel_flippy/$KERNEL_VERSION.tar.gz" "$kernel.partial"
+    verify "$KERNEL_SHA256" "$kernel.partial"
+    mv "$kernel.partial" "$kernel"
+fi
+python3 "$project/scripts/check-kernel.py" "$kernel" "$output/kernel-audit.json" "$tree"
 
 # Preserve the tested default fallback when the configured hostname is empty.
 # Patch the unpacked rootfs, not upstream LuCI or the entire init script.
@@ -164,6 +193,16 @@ python3 "$project/tests/test_native_flash.py" \
 python3 "$project/scripts/integrate-native-flash.py" "$tree"
 node --check "$tree/www/luci-static/resources/view/system/flash.js"
 node --check "$tree/www/luci-static/resources/ui.js"
+# Detect changes to the resolved APK set between runners, even with unchanged feed URLs.
+manifest_hash=$(sort "$manifest" | sha256sum | cut -d' ' -f1)
+if [[ ${1:-} == --preflight ]]; then
+    printf '%s\n' "$manifest_hash" >"$output/preflight.sha256"
+    exit 0
+fi
+if [[ -n ${N1_MANIFEST_SHA256+x} && "$manifest_hash" != "$N1_MANIFEST_SHA256" ]]; then
+    echo 'Package versions changed after preflight' >&2
+    exit 1
+fi
 (cd "$tree"; find etc/apk/keys -type f -exec sha256sum {} \;) >"$tree/etc/n1-build/apk-keys.sha256"
 
 # Retain official source identifiers for provenance.

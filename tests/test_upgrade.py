@@ -356,7 +356,7 @@ unmount_loop_auto
     (oldroot / 'etc/rc.d').mkdir()
     (oldroot / 'etc/rc.d/S50cron').symlink_to('../init.d/cron')
     base_env = rootfiles[build_env_path]
-    for mode in ['clean', 'reset', 'reset-corrupt', 'reset-mismatch', 'keep', 'keep-612', 'keep-package', 'keep-feed-conflict', 'keep-scan-error',
+    for mode in ['clean', 'reset', 'reset-corrupt', 'reset-mismatch', 'keep', 'keep-612', 'keep-package', 'keep-downgrade', 'keep-feed-conflict', 'keep-scan-error',
                  'package-failure', 'owner-failure', 'backup-failure',
                  'reset-full', 'late-full', 'copy-failure', 'backup-verify',
                  'root-failure', 'fs-failure', 'boot-failure', 'boot-verify-failure', 'boot-term', 'boot-int', 'delete-failure',
@@ -394,6 +394,14 @@ unmount_loop_auto
 inactive=3; disk=fixture; root=old-root; lock=$stage/lock
 mkdir -p "$lock"
 oldroot=$6; mode=$7
+apk() {
+    case "$1 $2" in
+        'version -c') return 0 ;;
+        'version -t') if [[ $mode == keep-downgrade ]]; then echo '>'; else echo '='; fi ;;
+        '--root '*) printf 'Name: base-files\nVersion: 1\nName: sing-box\nVersion: 1\nName: luci-app-homeproxy\nVersion: 1\n' ;;
+        *) return 1 ;;
+    esac
+}
 if [[ "$mode" == reset-full || "$mode" == late-full ]]; then
     df() {
         local available=4194304
@@ -521,11 +529,13 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
             if mode in ['late-full', 'reset-full']:
                 assert '共享分区空间不足' in (stage / 'error').read_text(), result.stderr
         if mode in ['reset-full', 'late-full', 'copy-failure', 'backup-verify',
-                    'reset-corrupt', 'reset-mismatch', 'package-failure', 'owner-failure', 'keep-feed-conflict', 'keep-scan-error', 'backup-failure',
+                    'reset-corrupt', 'reset-mismatch', 'keep-downgrade', 'package-failure', 'owner-failure', 'keep-feed-conflict', 'keep-scan-error', 'backup-failure',
                     'pending-restore', 'pending-reboot']:
             assert result.returncode != 0
             assert not (stage / 'calls').exists(), 'Preflight failure must precede formatting'
             assert (live_boot / 'old-boot').read_text() == 'original'
+            if mode == 'keep-downgrade':
+                assert '降级' in result.stderr, result.stderr
             if mode == 'keep-scan-error':
                 assert '配置文件清单读取失败' in result.stderr
                 assert not (stage / 'settings.scan').exists()

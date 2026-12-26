@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # SPDX-FileCopyrightText: 2026 SpadesV
 """Verify the pinned kernel's bytes, built-ins and actual matching .ko payload."""
+import audit_autoload
 import hashlib
 import io
 import json
@@ -143,7 +144,8 @@ def module_closure(mods, members, pending, failures):
 with tarfile.open(fileobj=io.BytesIO(data[f'modules-{release}.tar.gz'])) as mods:
     members = {}
     normalized = set()
-    for path, entry in regular_files(mods, modules=release).items():
+    records = regular_files(mods, modules=release)
+    for path, entry in records.items():
         if not path.startswith(release + '/'):
             raise ValueError(f'Unexpected module directory: {path}')
         if path.endswith('.ko'):
@@ -170,6 +172,11 @@ with tarfile.open(fileobj=io.BytesIO(data[f'modules-{release}.tar.gz'])) as mods
     dependencies, core_hashes = module_closure(mods, members, pending, issues)
     if issues:
         raise ValueError(f'Core module dependency check failed: {issues}')
+    if len(sys.argv) == 4:
+        result = audit_autoload.prepare(Path(sys.argv[3]), release, mods, records)
+        output.with_name('autoload-audit.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+        print(f"Verified {len(result['dependency_closure'])} boot modules and dependencies")
+
 for symbol in ['CONFIG_IP_MULTIPLE_TABLES', 'CONFIG_INET_DIAG', 'CONFIG_DEVTMPFS']:
     assert config.get(symbol) == 'y', f'Missing built-in: {symbol}'
 assert config.get('CONFIG_CPU_FREQ_GOV_SCHEDUTIL') == 'y', 'schedutil unavailable'

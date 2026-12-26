@@ -249,6 +249,7 @@ check_software() {
     [[ "$1" == keep ]] || return 0
     . /usr/libexec/n1/packages.sh
     n1_check_carbon_transition / "$image_root"
+    n1_check_proxy_transition / "$image_root"
     n1_list_extra_packages / "$image_root" >"$stage/packages.list"
     package_count=$(wc -l <"$stage/packages.list")
 }
@@ -261,6 +262,7 @@ prepare_software() {
         # Preflight before formatting the inactive rootfs. Fail closed if the
         # current independently updated Carbon is newer than this image.
         n1_check_carbon_transition / "$image_root"
+        n1_check_proxy_transition / "$image_root"
         n1_prepare_packages / "$image_root" "$stage" "$rootbytes"
     fi
     if [[ -n "$prepared_root" ]]; then

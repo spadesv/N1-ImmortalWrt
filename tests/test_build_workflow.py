@@ -398,7 +398,45 @@ print('6.18 releases, revision numbering, titles, image names, checksums and ret
 # Simulate the boundary between manual builds and releases without contacting GitHub.
 migration = workflow['jobs']['migration']
 assert workflow['jobs']['revision']['needs'] == 'preflight'
-assert workflow['jobs']['build']['needs'] == 'revision'
+assert workflow['jobs']['preflight']['needs'] == 'platform'
+assert workflow['jobs']['build']['needs'] == ['preflight', 'revision']
+probe = workflow['jobs']['preflight']['steps']
+assert any(step.get('run') == 'bash scripts/build-rootfs.sh --preflight' for step in probe)
+assert not any('resolve-upstreams.py' in step.get('run', '') for step in build_steps)
+assert rootfs['env']['N1_MANIFEST_SHA256'] == '${{ needs.preflight.outputs.manifest }}'
+assert upstream['env']['N1_LOCK'] == '${{ needs.preflight.outputs.lock }}'
+assert upstream['env']['N1_RECEIPT'] == '${{ needs.preflight.outputs.receipt }}'
+# Exercise the actual job outputs with separate workspaces and no runner cache.
+with tempfile.TemporaryDirectory() as tmp:
+    producer, consumer = Path(tmp) / 'preflight', Path(tmp) / 'build'
+    (producer / '.work').mkdir(parents=True)
+    (producer / 'dist').mkdir()
+    lock = ''.join(line + '\n' for path in ('config/common.env', 'config/immortalwrt/build.env')
+                   for line in (project / path).read_text().splitlines()
+                   if line.startswith(('FIRMWARE_VERSION=', 'IMAGEBUILDER_', 'PACKIT_COMMIT=', 'KERNEL_VERSION=',
+                                       'KERNEL_RELEASE=', 'KERNEL_SHA256='))) + 'CARBON_PACKAGE_VERSION=1.2.4-r1\n'
+    (producer / '.work/resolved.env').write_text(lock)
+    receipt = '{"kernel_series":"6.18"}'
+    (producer / 'dist/resolved-upstreams.json').write_text(receipt)
+    (producer / 'dist/preflight.sha256').write_text('a' * 64 + '\n')
+    emit = next(step for step in probe if step.get('id') == 'inputs')
+    env = dict(os.environ, GITHUB_OUTPUT=str(producer / 'output'))
+    subprocess.run(['bash', '-euc', emit['run']], cwd=producer, env=env, check=True)
+    values = dict(line.split('=', 1) for line in (producer / 'output').read_text().splitlines())
+    assert values['manifest'] == 'a' * 64
+    consumer.mkdir()
+    (consumer / 'scripts').symlink_to(project / 'scripts')
+    env.update(N1_LOCK=values['lock'], N1_RECEIPT=values['receipt'], N1_BUILD_NUMBER='26',
+               GITHUB_OUTPUT=str(consumer / 'output'), GITHUB_WORKSPACE=str(consumer),
+               GITHUB_ENV=str(consumer / 'env'))
+    subprocess.run(['bash', '-euc', upstream['run']], cwd=consumer, env=env, check=True)
+    assert (consumer / '.work/resolved.env').read_text() == lock
+    assert (consumer / 'dist/resolved-upstreams.json').read_text() == receipt
+    for key in ('N1_LOCK', 'N1_RECEIPT'):
+        invalid = subprocess.run(['bash', '-euc', upstream['run']], cwd=consumer,
+                                 env={**env, key: ''}, capture_output=True)
+        assert invalid.returncode, key
+
 assert 'GITHUB_STEP_SUMMARY' not in str(workflow)
 assert 'n1-audit-' not in str(workflow)
 assert migration['needs'] == 'build' and migration['runs-on'] == 'ubuntu-24.04-arm'

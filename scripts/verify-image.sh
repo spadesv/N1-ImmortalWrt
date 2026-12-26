@@ -28,6 +28,7 @@ if ! mount -t btrfs -o ro,rescue=nologreplay,subvolid=5 "${loop}p2" "$temp/root"
 fi
 mount -o ro "${loop}p1" "$temp/boot"
 root="$temp/root"
+python3 "$project/scripts/audit_autoload.py" "$root" "$KERNEL_RELEASE" "$project/dist/autoload-audit.json"
 # The USB installer must use verified factory content, not the live USB root.
 (cd "$root/.factory"; sha256sum -c SHA256SUMS)
 (cd "$temp/boot"; sha256sum -c "$root/.factory/boot-files.sha256")

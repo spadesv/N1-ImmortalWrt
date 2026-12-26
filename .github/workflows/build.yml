@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preflight:
+  platform:
     name: 源码与平台测试
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -42,6 +42,82 @@ jobs:
           bash scripts/check-source.sh
           python3 tests/test_upstream_resolver.py
           python3 tests/test_build_workflow.py
+
+  preflight:
+    name: 预检软件包与 LuCI
+    needs: platform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      N1_SYSTEM: immortalwrt
+      TZ: Asia/Shanghai
+      OPENSSL_CONF: /etc/ssl/openssl.cnf
+    outputs:
+      lock: ${{ steps.inputs.outputs.lock }}
+      receipt: ${{ steps.inputs.outputs.receipt }}
+      manifest: ${{ steps.inputs.outputs.manifest }}
+    steps:
+      - name: 检出项目源码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 安装构建依赖
+        run: |
+          bash scripts/install-ci-deps.sh build-essential btrfs-progs dosfstools parted \
+            util-linux uuid-runtime zstd qemu-utils qemu-user genisoimage squashfs-tools \
+            rsync curl jq python3 python3-yaml python3-cryptography unzip tar gzip file binutils \
+            openssl fakeroot gawk gettext libncurses-dev libssl-dev perl \
+            xsltproc bzip2 xz-utils p7zip-full u-boot-tools
+
+      - name: 解析最新稳定版本并固定本次构建输入
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KERNEL_SERIES: '6.18'
+        run: |
+          python3 scripts/resolve-upstreams.py --kernel-series "$KERNEL_SERIES"
+          echo "N1_RESOLVED_ENV=$GITHUB_WORKSPACE/.work/resolved.env" >> "$GITHUB_ENV"
+          source .work/resolved.env
+          echo "packit_commit=$PACKIT_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: 检出最新已解析提交的 Flippy 打包工具
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: unifreq/openwrt_packit
+          ref: ${{ steps.resolve.outputs.packit_commit }}
+          path: .work/flippy
+          persist-credentials: false
+
+      - name: 使用本次构建的软件源验证扩展依赖
+        run: bash tests/test_network_feeds.sh
+
+      - name: 测试安装与系统适配脚本
+        run: |
+          python3 tests/test_install_modes.py .work/flippy/files/openwrt-install-amlogic
+          python3 tests/test_finalize.py .work/flippy
+          python3 tests/test_steering.py
+          python3 tests/test_network_sync.py
+          python3 tests/test_maintenance.py .work/flippy
+          python3 tests/test_status.py
+          python3 tests/test_factory.py
+          python3 tests/test_network_deps.py
+          python3 tests/test_upgrade.py
+          python3 tests/test_packages.py
+          python3 tests/test_native_flash.py
+          python3 tests/test_backup.py
+          python3 tests/test_carbon_update.py
+          node tests/test_upgrade_view.js
+
+      - name: 预检软件包、LuCI 与内核模块
+        run: bash scripts/build-rootfs.sh --preflight
+
+      - name: 记录本次构建输入
+        id: inputs
+        run: |
+          echo "lock=$(base64 -w0 .work/resolved.env)" >> "$GITHUB_OUTPUT"
+          echo "receipt=$(base64 -w0 dist/resolved-upstreams.json)" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(cat dist/preflight.sha256)" >> "$GITHUB_OUTPUT"
 
   revision:
     name: 分配固件编号
@@ -67,7 +143,7 @@ jobs:
 
   build:
     name: 构建与校验固件
-    needs: revision
+    needs: [preflight, revision]
     outputs:
       artifact: ${{ steps.firmware.outputs.artifact-id }}
       artifact_digest: ${{ steps.firmware.outputs.artifact-digest }}
@@ -95,14 +171,19 @@ jobs:
             openssl fakeroot gawk gettext libncurses-dev libssl-dev perl \
             xsltproc bzip2 xz-utils p7zip-full u-boot-tools
 
-      - name: 解析最新稳定版本并固定本次构建输入
+      - name: 读取预检通过的构建版本
         id: upstream
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          N1_LOCK: ${{ needs.preflight.outputs.lock }}
+          N1_RECEIPT: ${{ needs.preflight.outputs.receipt }}
           KERNEL_SERIES: '6.18'
           N1_BUILD_NUMBER: ${{ needs.revision.outputs.number }}
         run: |
-          python3 scripts/resolve-upstreams.py --kernel-series "$KERNEL_SERIES"
+          mkdir -p .work dist
+          printf '%s' "$N1_LOCK" | base64 -d > .work/resolved.env
+          printf '%s' "$N1_RECEIPT" | base64 -d > dist/resolved-upstreams.json
+          python3 scripts/build_metadata.py immortalwrt .work/resolved.env >/dev/null
+          jq -e '.kernel_series == "6.18"' dist/resolved-upstreams.json >/dev/null
           echo "N1_RESOLVED_ENV=$GITHUB_WORKSPACE/.work/resolved.env" >> "$GITHUB_ENV"
           source .work/resolved.env
           echo "packit_commit=$PACKIT_COMMIT" >> "$GITHUB_OUTPUT"
@@ -128,28 +209,9 @@ jobs:
           path: .work/flippy
           persist-credentials: false
 
-      - name: 使用本次构建的软件源验证扩展依赖
-        run: bash tests/test_network_feeds.sh
-
-      - name: 测试安装与系统适配脚本
-        run: |
-          python3 tests/test_install_modes.py .work/flippy/files/openwrt-install-amlogic
-          python3 tests/test_finalize.py .work/flippy
-          python3 tests/test_steering.py
-          python3 tests/test_network_sync.py
-          python3 tests/test_maintenance.py .work/flippy
-          python3 tests/test_status.py
-          python3 tests/test_factory.py
-          python3 tests/test_network_deps.py
-          python3 tests/test_upgrade.py
-          python3 tests/test_packages.py
-          python3 tests/test_native_flash.py
-          python3 tests/test_backup.py
-          python3 tests/test_carbon_update.py
-          node tests/test_upgrade_view.js
-
       - name: 构建 ImmortalWrt 根文件系统
         env:
+          N1_MANIFEST_SHA256: ${{ needs.preflight.outputs.manifest }}
           N1_BUILD_NUMBER: ${{ needs.revision.outputs.number }}
         run: bash scripts/build-rootfs.sh
 

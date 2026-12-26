@@ -4,6 +4,8 @@
 set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 python3 tests/test_i18n.py
+python3 tests/test_autoload.py
+python3 tests/test_proxy_versions.py
 for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
 for file in config/*.env config/*/build.env; do
     bash -n "$file"
@@ -45,7 +47,7 @@ quality = yaml.load(Path('.github/workflows/quality.yml').read_text(), Loader=ya
 pins = next(step for step in quality['jobs']['audit']['steps'] if step.get('id') == 'pins')
 assert 'scripts/resolve-upstreams.py --kernel-series 6.18' in pins['run']
 assert '6.12' not in pins['run']
-upstream = next(step for step in w['jobs']['build']['steps'] if step.get('id') == 'upstream')
+upstream = next(step for step in w['jobs']['preflight']['steps'] if step.get('id') == 'resolve')
 assert upstream['env']['KERNEL_SERIES'] == '6.18'
 assert 'scripts/resolve-upstreams.py --kernel-series "$KERNEL_SERIES"' in upstream['run']
 assert w['jobs']['build']['env']['TZ'] == 'Asia/Shanghai'
