@@ -33,6 +33,7 @@
   "Keep the current configuration and password, and reinstall additional packages. If the packages are incompatible, the upgrade will be aborted.": "保留当前配置和登录密码，并重新安装额外软件包。如果软件包不兼容，将停止更新。",
   "If cleared, the new firmware defaults will be used. Current settings, password and additional packages will not be retained.": "取消勾选将使用新固件的默认配置，不保留当前设置、登录密码及额外安装的软件包。",
   "Firmware upgrade options": "固件更新选项",
+  "Unable to determine the backup filename.": "无法确定备份文件名。",
   "Backup failed": "配置备份失败",
   "Restore failed": "配置恢复失败",
   "Invalid backup archive": "配置归档无效",

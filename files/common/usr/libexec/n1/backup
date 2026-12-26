@@ -142,7 +142,15 @@ case "$1" in
         /usr/sbin/openwrt-backup -b
         [ -s "$archive" ] && [ ! -L "$archive" ] || die "配置归档未生成"
         tar -tzf "$archive" >/dev/null || die "备份归档校验失败"
-        printf '%s\n' "$archive"
+        if [[ ${2:-} == --filename ]]; then
+            host=$(cat /proc/sys/kernel/hostname) || die "无法确定备份文件名。"
+            stamp=$(date +%Y-%m-%d) || die "无法确定备份文件名。"
+            [[ $host =~ ^[a-zA-Z0-9._-]+$ && $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+                die "无法确定备份文件名。"
+            printf 'backup-%s-%s.tar.gz\n' "$host" "$stamp"
+        else
+            printf '%s\n' "$archive"
+        fi
         ;;
     discover) discover ;;
     list)

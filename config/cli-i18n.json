@@ -1,4 +1,5 @@
 {
+  "无法确定备份文件名。": "Unable to determine the backup filename.",
   "无法读取备份清单：$file": "Cannot read backup list: $file",
   "无法备份路径：$name": "Cannot back up path: $name",
   "无法读取系统备份清单。": "Cannot read the system backup list.",

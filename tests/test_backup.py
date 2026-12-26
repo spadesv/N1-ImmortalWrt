@@ -67,6 +67,22 @@ with tempfile.TemporaryDirectory() as temp:
     for kind in (tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE):
         archive('etc/config/special', kind)
         check(False)
+    # Simulate the router clock and hostname independently of the browser.
+    archive('etc/config/network')
+    host = base/'hostname'
+    host.write_text('N1.lan-2\n')
+    mock = source.replace('/proc/sys/kernel/hostname', str(host))
+    mock = mock.replace('/.reserved/openwrt_config.tar.gz', str(upload))
+    mock = mock.replace('/usr/sbin/openwrt-backup -b', 'echo saved')
+    mock = mock.replace('date +%Y-%m-%d', 'echo 2026-12-26')
+    helper.write_text(mock)
+    assert subprocess.check_output([helper, 'create'], text=True).splitlines()[-1] == str(upload)
+    for label in ('ImmortalWrt', 'N1.lan-2'):
+        host.write_text(label+'\n')
+        output = subprocess.check_output([helper, 'create', '--filename'], text=True)
+        assert output.splitlines()[-1] == f'backup-{label}-2026-12-26.tar.gz'
+    host.write_text('../bad')
+    assert subprocess.run([helper, 'create', '--filename'], capture_output=True).returncode
     # The wrapper must return backend errors without scheduling a reboot.
     backend = base / 'vendor-backup'
     backend.write_text('#!/bin/sh\n[ "$N1_BACKUP_NO_REBOOT" = 1 ] || exit 9\nexit 7\n')

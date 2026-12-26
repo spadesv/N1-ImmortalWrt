@@ -30,9 +30,12 @@ def integrate_view(source):
     source = replace_between(source, "\thandleBackup(ev) {", "\thandleFirstboot(ev) {", '''
 \thandleBackup(ev) {
 \t\tconst container = ev.currentTarget.parentNode;
-\t\treturn fs.exec('/usr/libexec/n1/backup', n1Upgrade.commandArgs([ 'create' ])).then(function(res) {
+\t\treturn fs.exec('/usr/libexec/n1/backup', n1Upgrade.commandArgs([ 'create', '--filename' ])).then(function(res) {
 \t\t\tif (res.code != 0)
 \t\t\t\tthrow new Error(res.stderr || _('Backup failed'));
+\t\t\tconst filename = (res.stdout || '').trimEnd().split('\\n').pop();
+\t\t\tif (!/^backup-[A-Za-z0-9._-]+-[0-9]{4}-[0-9]{2}-[0-9]{2}\\.tar\\.gz$/.test(filename))
+\t\t\t\tthrow new Error(_('Unable to determine the backup filename.'));
 \t\t\tconst form = E('form', {
 \t\t\t\tmethod: 'post',
 \t\t\t\taction: L.env.cgi_base + '/cgi-download',
@@ -40,7 +43,7 @@ def integrate_view(source):
 \t\t\t}, [
 \t\t\t\tE('input', { type: 'hidden', name: 'sessionid', value: rpc.getSessionID() }),
 \t\t\t\tE('input', { type: 'hidden', name: 'path', value: '/.reserved/openwrt_config.tar.gz' }),
-\t\t\t\tE('input', { type: 'hidden', name: 'filename', value: 'N1-config.tar.gz' })
+\t\t\t\tE('input', { type: 'hidden', name: 'filename', value: filename })
 \t\t\t]);
 \t\t\tcontainer.appendChild(form);
 \t\t\tform.submit();

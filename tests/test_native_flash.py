@@ -142,7 +142,8 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     const reconnects = [];
     let hidden = 0, submitted = 0, modal;
     const digest = 'a'.repeat(64);
-    let receipt = digest;
+    let receipt = digest, download;
+    let filename = 'backup-N1.lan-2026-12-26.tar.gz';
     const calls = [];
     const api = { exec: async (command, args, env) => {
         assert.equal(command, '/usr/libexec/n1/backup');
@@ -151,6 +152,10 @@ async function test(code, reject, restored = '', expectedHosts = []) {
         calls.push(args[1]);
         if (['preview', 'restore', 'discard'].includes(args[1]))
             assert.equal(args[2], digest);
+        if (args[1] === 'create') {
+            assert.equal(args[2], '--filename');
+            return { code: 0, stdout: 'Backup saved.\n' + filename + '\n' };
+        }
         if (args[1] === 'preview')
             return { code: 0, stdout: './etc/config/network\n' + receipt + '\n' };
         if (reject) throw new Error('RPC failure');
@@ -201,17 +206,24 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     assert.equal(hidden, notifications.length);
     if (code || reject) return;
     const container = {
-        appendChild(node) { node.parentNode = this; }, removeChild() {}
+        appendChild(node) { download = node; node.parentNode = this; }, removeChild() {}
     };
     const event = { currentTarget: { parentNode: container } };
     const pending = view.handleBackup(event);
     event.currentTarget = null;
     await pending;
     assert.equal(submitted, 1);
+    assert.equal(download.children[1].attrs.value, '/.reserved/openwrt_config.tar.gz');
+    assert.equal(download.children[2].attrs.value, filename);
     await view.handleBackupList({});
     assert.deepEqual(calls, ['preview', 'restore', 'create', 'list']);
     assert.equal(notifications.length, 0);
 
+    filename = 'backup-../bad-2026-12-26.tar.gz';
+    await view.handleBackup({ currentTarget: { parentNode: container } });
+    assert.equal(submitted, 1);
+    assert.equal(notifications.length, 1);
+    notifications.pop();
     const path = '/etc/amlogic_backup_list.conf';
     let disk = './etc/config/\n', writes = 0;
     api.read = async () => { throw new Error('read failed'); };
