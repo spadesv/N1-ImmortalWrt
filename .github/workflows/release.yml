@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 下载并核对原测试包
+      - name: 核对测试固件与 ARM64 验收报告
         env:
           CANDIDATE: ${{ inputs.revision }}
         run: bash scripts/download-candidate.sh

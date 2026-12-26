@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 import yaml
@@ -405,16 +406,25 @@ arm_steps = migration['steps']
 verify = next(i for i, s in enumerate(arm_steps) if 'test_image_arm64.sh' in s.get('run', ''))
 assert 'set -o pipefail' in arm_steps[verify]['run']
 assert 'if' not in arm_steps[verify] and 'continue-on-error' not in arm_steps[verify]
-assert all('N1-ImmortalWrt-' not in str(s.get('with', {})) for s in build_steps + arm_steps[:verify])
-upload = next(s for s in arm_steps[verify+1:] if s['name'] == '上传测试固件')
-assert upload['with']['name'] == 'N1-ImmortalWrt-${{ steps.candidate.outputs.key }}-test'
-assert upload['with']['overwrite'] == 'true' and 'dist/*.txt' in upload['with']['path']
-candidate_step = next(s for s in arm_steps if s.get('id') == 'candidate')
+uploads = [s for s in build_steps + arm_steps if 'upload-artifact@' in s.get('uses', '')]
+firmware, report = [s for s in uploads if 'if' not in s]
+assert firmware in build_steps and report in arm_steps[verify+1:]
+assert firmware['with']['name'] == 'N1-ImmortalWrt-r${{ needs.revision.outputs.number }}-test'
+assert report['with']['name'] == 'N1-ImmortalWrt-r${{ needs.build.outputs.number }}-arm64'
+assert all(s['with']['retention-days'] == '7' for s in uploads)
+assert sum('dist/release/' in s['with']['path'] for s in uploads) == 1
+assert report['with']['path'] == '${{ runner.temp }}/arm64-report.txt'
+assert 'cleanup' not in workflow['jobs']
+assert next(s for s in arm_steps if 'download-artifact@' in s.get('uses', ''))['with']['artifact-ids'] == '${{ needs.build.outputs.artifact }}'
+candidate_step = next(s for s in build_steps if s.get('id') == 'digest')
+report_step = next(s for s in arm_steps[verify+1:] if s.get('id') == 'report')
 assert 'register' not in workflow['jobs'] and workflow['permissions']['contents'] == 'read'
 download = next(s for s in release_job['steps'] if 'CANDIDATE' in s.get('env', {}))
 assert download['run'] == 'bash scripts/download-candidate.sh'
-success_cases = ('valid', 'legacy', 'multiple')
-for case in (*success_cases, 'rerun', 'expired', 'wrong_branch', 'failed', 'changed', 'wrong_number', 'invalid'):
+success_cases = ('valid', 'legacy', 'multiple', 'retry_arm')
+for case in (*success_cases, 'rerun', 'expired', 'wrong_branch', 'failed', 'changed', 'wrong_number', 'invalid',
+             'missing_report', 'missing_firmware', 'old_report', 'bad_report', 'wrong_id',
+             'wrong_digest', 'wrong_image', 'corrupt_zip', 'duplicate', 'no_check'):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         env = fixture_env(base, {}, '6.18')
@@ -437,17 +447,26 @@ case = os.environ['CASE']
 prefix = 'N1-ImmortalWrt-' + os.environ['CANDIDATE']
 name = prefix + ('-456-1' if case == 'legacy' else '') + '-test'
 if '/actions/artifacts?' in path:
-    def record(run, filename=name):
-        return dict(id=run, created_at=str(run), name=filename, expired=case=='expired',
+    def record(run, filename=name, report=False):
+        return dict(id=run*10+int(report), created_at=str(run), name=filename,
+                    digest='sha256:'+os.environ['REPORT_HASH' if report else 'ZIP_HASH'],
+                    expired=case=='expired' or (report and case=='old_report'),
                     workflow_run=dict(id=run, head_branch='main'))
-    rows = [record(456)]
-    if case == 'multiple':
+    rows = [] if case=='missing_firmware' else [record(456)]
+    if case not in ('missing_report','legacy'):
+        rows.append(record(456, prefix+'-arm64', True))
+    if case == 'duplicate':
+        rows.append(rows[-1])
+    if case in ('multiple','missing_firmware','missing_report','old_report'):
         rows.extend([record(455), record(457), record(458, prefix+'.1-test')])
     print(json.dumps(dict(artifacts=rows)))
+elif path.endswith('/zip'):
+    filename = {'4560': 'bundle.zip', '4561': 'report.zip'}[path.split('/')[-2]]
+    sys.stdout.buffer.write(Path(filename).read_bytes())
 elif '/runs/' in path:
     run = int(path.split('/')[-1])
     print(json.dumps(dict(id=run, path='.github/workflows/build.yml', event='workflow_dispatch',
-        head_branch='other' if case=='wrong_branch' else 'main', run_attempt=2 if case=="rerun" else 1,
+        head_branch='other' if case=='wrong_branch' else 'main', run_attempt=2 if case in ('rerun','retry_arm') else 1,
         head_repository=dict(full_name=os.environ['GH_REPO']), head_sha=os.environ['GITHUB_SHA'],
         conclusion='failure' if case=='failed' or run == 457 else 'success')))
 elif args[:3] == ['run', 'download', '456']:
@@ -456,13 +475,35 @@ elif args[:3] == ['run', 'download', '456']:
 else:
     raise AssertionError(args)
 ''')
+        (base/'dist/migration.tar').write_bytes(b'fixture')
+        (release_dir/'SHA256SUMS').write_text(hashlib.sha256(image.read_bytes()).hexdigest()+'  '+image.name+'\n')
         subprocess.run(['bash', '-ec', candidate_step['run']], cwd=base, env=env, check=True)
         outputs = dict(line.split('=', 1) for line in (base / 'output').read_text().splitlines())
-        assert outputs['key'] == env['CANDIDATE']
-        if case == 'legacy':
-            (base / 'dist/candidate-run.txt').unlink()
         if case == 'changed':
             image.write_bytes(b'other image')
+        with zipfile.ZipFile(base/'bundle.zip', 'w') as z:
+            for path in (base/'dist').rglob('*'):
+                if path.is_file():
+                    z.write(path, path.relative_to(base/'dist'))
+        env['ZIP_HASH'] = hashlib.sha256((base/'bundle.zip').read_bytes()).hexdigest()
+        if case == 'corrupt_zip':
+            (base/'bundle.zip').write_bytes(b'truncated')
+        env.update(FIRMWARE_ID='4569' if case=='wrong_id' else '4560',
+                   FIRMWARE_DIGEST='0'*64 if case=='wrong_digest' else env['ZIP_HASH'],
+                   IMAGE_SHA256='1'*64 if case=='wrong_image' else outputs['sha256'])
+        if case == 'retry_arm':
+            env.update(GITHUB_RUN_ATTEMPT='2', FIRMWARE_DIGEST='sha256:'+env['ZIP_HASH'])
+        audit = 'ARM64 test passed\n'
+        if case != 'no_check':
+            audit += f'dist/release/{image.name}: OK\n'
+        (base/'dist/migration-audit.txt').write_text(audit)
+        subprocess.run(['bash', '-ec', report_step['run']], cwd=base, env=env, check=True)
+        if case == 'bad_report':
+            (base/'arm64-report.txt').write_text('wrong run\n')
+        with zipfile.ZipFile(base/'report.zip', 'w') as z:
+            z.write(base/'arm64-report.txt','arm64-report.txt')
+        (base/'arm64-report.txt').unlink()
+        env['REPORT_HASH'] = hashlib.sha256((base/'report.zip').read_bytes()).hexdigest()
         if case == 'wrong_number':
             env['CANDIDATE'] = 'r27'
         if case == 'invalid':
