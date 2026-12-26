@@ -49,7 +49,7 @@ def integrate_view(source):
 \t\t\tform.submit();
 \t\t\tform.parentNode.removeChild(form);
 \t\t}).catch(function(e) {
-\t\t\tui.addNotification(null, E('p', {}, String(e)));
+\t\t\tui.addNotification(null, E('p', {}, [ e.message || String(e) ]));
 \t\t});
 \t},
 ''')
@@ -111,7 +111,7 @@ def integrate_view(source):
 \t\t\t\tE('pre', {}, [ res.stdout.replace(/\\n$/, '') ]),
 \t\t\t\tE('button', { 'class': 'btn', 'click': ui.hideModal }, _('Dismiss'))
 \t\t\t]);
-\t\t}).catch(function(e) { ui.addNotification(null, E('p', {}, String(e))); });
+\t\t}).catch(function(e) { ui.addNotification(null, E('p', {}, [ e.message || String(e) ])); });
 \t},
 \tasync handleBackupSave(m, ev) {
 \t\tif (isReadonlyView || m.backupSaving || typeof m.backupSource !== 'string')
@@ -129,7 +129,7 @@ def integrate_view(source):
 \t\t\tm.backupSource = text;
 \t\t}
 \t\tcatch (e) {
-\t\t\tui.addNotification(null, E('p', {}, String(e)));
+\t\t\tui.addNotification(null, E('p', {}, [ e.message || String(e) ]));
 \t\t}
 \t\tfinally {
 \t\t\tm.backupSaving = false;

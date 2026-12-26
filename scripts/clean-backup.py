@@ -100,11 +100,27 @@ s = s.replace(old, '    if [ -f "$restore_file" ]; then')
 old = '        sleep 3\n        reboot\n        exit 0\n'
 assert s.count(old) == 1
 s = s.replace(old, '''        if [[ "${N1_BACKUP_NO_REBOOT:-0}" != 1 ]]; then
+            echo "设备即将重启。"
             sleep 3
             reboot
         fi
         exit 0
 ''')
+# Keep progress out of LuCI restore errors. Only the standalone command
+# schedules its own reboot. Send failures to stderr for rpcd callers.
+messages = {
+    'echo -e " [ERROR] ${1}"': """printf '%s\\n' "$1" >&2""",
+    'echo -n "Backup config files ... "': 'echo "正在备份配置…"',
+    'echo -n "restore config files ... "': '[[ "${N1_BACKUP_NO_REBOOT:-0}" == 1 ]] || echo "正在恢复配置…"',
+    'echo "Successful recovery. Will start automatically, please refresh later!"':
+        'echo "配置已恢复。"',
+    '"Cannot find the root partition!"': '"找不到根分区。"',
+    '"Unable to recognize the disk type of ${ROOT_PTNAME}!"': '"无法识别磁盘类型：${ROOT_PTNAME}"',
+    '"The backup file [ ${BACKUP_FILE} ] not found!"': '"找不到备份文件：${BACKUP_FILE}"',
+}
+for old, new in messages.items():
+    assert old in s, f'Unknown backup message: {old}'
+    s = s.replace(old, new)
 helper = Path(__file__).with_name('restore-config.sh').read_text()
 assert s.count('\ngen_fstab() {') == 1
 assert '        cd /\n        n1_restore_config' in s

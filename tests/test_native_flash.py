@@ -223,7 +223,12 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     await view.handleBackup({ currentTarget: { parentNode: container } });
     assert.equal(submitted, 1);
     assert.equal(notifications.length, 1);
-    notifications.pop();
+    assert.deepEqual(notifications.pop()[1].children, ['Unable to determine the backup filename.']);
+    const exec = api.exec;
+    api.exec = async () => { throw Object.assign(new Error('Permission denied'), { name: 'PermissionError' }); };
+    await view.handleBackupList({});
+    assert.deepEqual(notifications.pop()[1].children, ['Permission denied']);
+    api.exec = exec;
     const path = '/etc/amlogic_backup_list.conf';
     let disk = './etc/config/\n', writes = 0;
     api.read = async () => { throw new Error('read failed'); };
@@ -245,6 +250,7 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     disk = './etc/ssh/\n';
     await view.handleBackupSave(map);
     assert.equal(writes, 0, 'another page changed the list');
+    assert.deepEqual(notifications.at(-1)[1].children, ['The backup list has changed. Reload the page and try again.']);
     await field.load('config');
     await view.handleBackupSave(map);
     assert.equal(disk, './etc/config/\n./etc/hosts\n');

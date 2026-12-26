@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory() as tmp:
     runner=header+'get_root_partition_name() { echo mmcblk2p2; };\n'+restore+'\nrestore'
     r=subprocess.run(['bash','-c',runner],env=settings,capture_output=True,text=True)
     assert r.returncode==0,r.stderr
+    assert '正在恢复配置…' in r.stdout and '设备即将重启。' in r.stdout
     assert (live/'etc/config/network').read_text()=='old settings'
     for name in protected:
         assert (live/name).read_text()=='new system'
@@ -124,6 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r=subprocess.run(['bash','-c',runner],env={**settings,'N1_BACKUP_NO_REBOOT':'1'},capture_output=True,text=True)
     assert r.returncode==0,r.stderr
     assert not (base/'reboot').exists()
+    assert r.stdout.strip() == '配置已恢复。', r.stdout
     # A checked upload must win over an older archive found on the data partition.
     uploaded=base/'no-upload';uploaded.mkdir()
     data_partition=base/'no-mount/mmcblk2p4';data_partition.mkdir(parents=True)

@@ -137,7 +137,7 @@ verify_upload() {
     sum=$(sha256sum "$1") || die "备份文件已更改，请重新上传。"
     [ "${sum%% *}" = "$2" ] || die "备份文件已更改，请重新上传。"
 }
-case "$1" in
+case "${1:-}" in
     create)
         /usr/sbin/openwrt-backup -b
         [ -s "$archive" ] && [ ! -L "$archive" ] || die "配置归档未生成"

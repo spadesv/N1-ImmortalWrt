@@ -130,6 +130,20 @@ if [ "$action" = disable ]; then rm -f "$TEST_RC"/K??"${initscript##*/}"; fi
             invalid = subprocess.run(['sh', str(root / 'usr/sbin/n1-install'), '--invalid'],
                                      env=env, text=True, capture_output=True)
             assert invalid.returncode and usage in invalid.stderr, invalid.stderr
+            wrapper = (root / 'usr/libexec/n1/backup').read_text()
+            result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + wrapper],
+                                    env=env, text=True, capture_output=True)
+            assert result.returncode and usage.replace('emmc', 'backup') in result.stderr, result
+            # Run only the generated backup function with discovery disabled.
+            vendor = (root / 'usr/sbin/openwrt-backup').read_text()
+            helper = vendor[:vendor.index('VERSION=')]
+            functions = vendor[vendor.index('backup() {'):vendor.index('restore() {')]
+            functions = functions.replace('/usr/libexec/n1/backup discover', 'false')
+            result = subprocess.run(['bash', '-c', helper + functions + '\nbackup'],
+                                    env=dict(env, BACKUP_DIR=str(base), BACKUP_FILE=str(base/'test.tar.gz')),
+                                    text=True, capture_output=True)
+            expected = '正在备份配置…' if lang == 'zh-cn' else 'Backing up configuration…'
+            assert result.returncode and result.stdout.strip() == expected, result
             firstboot = (root / 'sbin/firstboot').read_text()
             result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + firstboot],
                                     input='no\n', env=env, text=True, capture_output=True)
