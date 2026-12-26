@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
            'usr/bin/sing-box','usr/sbin/emmc','usr/sbin/n1-install','sbin/firstboot',
            'etc/init.d/n1-hardware','usr/libexec/n1/network-sync.sh','lib/modules/test/kernel/example.ko',
            'usr/libexec/n1/upgrade','usr/libexec/n1/backup','usr/libexec/n1/packages.sh',
-           'usr/libexec/n1/mounts.sh','etc/hotplug.d/block/10-mount',
+           'usr/libexec/n1/mounts.sh','usr/libexec/n1/install-checks.sh','etc/hotplug.d/block/10-mount',
            'usr/share/ucode/luci/template/header.ut','usr/lib/lua/luci/i18n/n1.zh-cn.lmo',
            'www/luci-static/resources/n1/upgrade.js','www/luci-static/resources/ui.js',
            'www/luci-static/resources/view/system/flash.js','etc/n1-build/identity.json','etc/n1-build/upgrade-abi',

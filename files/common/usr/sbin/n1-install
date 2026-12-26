@@ -34,12 +34,6 @@ grep -Fq '/var/lock/n1-install/target' /etc/hotplug.d/block/10-mount || {
 [ -s /.factory/rootfs.tar.gz ] && [ -s /.factory/boot.tar.gz ] || {
     echo '出厂安装文件缺失，已停止安装。' >&2; exit 1;
 }
-echo '正在校验系统与引导文件…'
-(cd /.factory && sha256sum -c SHA256SUMS >/dev/null) || {
-    echo '出厂安装文件校验失败，已停止安装。' >&2; exit 1;
-}
-tar -tzf /.factory/rootfs.tar.gz >/dev/null
-tar -tzf /.factory/boot.tar.gz >/dev/null
 N1_FACTORY_K510="$(cat /.factory/boot-mode)"
 case "$N1_FACTORY_K510" in 0|1) ;; *) echo '出厂引导信息无效。' >&2; exit 1 ;; esac
 export N1_FACTORY_K510 N1_FACTORY_INSTALL=1

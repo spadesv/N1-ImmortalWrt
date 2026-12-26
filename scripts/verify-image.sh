@@ -30,10 +30,10 @@ mount -o ro "${loop}p1" "$temp/boot"
 root="$temp/root"
 python3 "$project/scripts/audit_autoload.py" "$root" "$KERNEL_RELEASE" "$project/dist/autoload-audit.json"
 # The USB installer must use verified factory content, not the live USB root.
-(cd "$root/.factory"; sha256sum -c SHA256SUMS)
+cmp "$project/files/common/usr/libexec/n1/install-checks.sh" "$root/usr/libexec/n1/install-checks.sh"
+source "$project/files/common/usr/libexec/n1/install-checks.sh"
+n1_factory_verify "$root/.factory" "$root" "$KERNEL_RELEASE"
 (cd "$temp/boot"; sha256sum -c "$root/.factory/boot-files.sha256")
-tar -tzf "$root/.factory/rootfs.tar.gz" >/dev/null
-tar -tzf "$root/.factory/boot.tar.gz" >/dev/null
 python3 - "$root/.factory/rootfs.tar.gz" "$root/.factory/boot.tar.gz" "$temp/boot" "$root" "$KERNEL_RELEASE" "$project/dist/kernel-audit.json" <<'PYFACTORY'
 import hashlib,json,sys,tarfile
 from pathlib import Path

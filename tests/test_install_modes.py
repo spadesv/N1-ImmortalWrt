@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 SpadesV
 """Exercise factory extraction and bootloader guards without disk access."""
 import fcntl
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -125,11 +126,14 @@ class FactoryInstall(unittest.TestCase):
             self.assertLess(cleaned.index('umount /mnt/${EMMC_NAME}p%d ||' % part),
                             cleaned.index(message))
         self.assertIn('echo "正在创建初始只读快照…"', cleaned)
-        self.assertNotIn('检查安装空间', cleaned)
+        self.assertIn('检查安装空间', cleaned)
+        self.assertLess(cleaned.index('n1_factory_install_plan'), cleaned.index('dd if=/dev/$EMMC_NAME'))
 
     def test_unmount_before_destructive_operations(self):
         cleaned=module.clean(source)
-        self.assertIn('echo "分区表写入完成。"\nn1_unmount_target\n',cleaned)
+        self.assertIn('n1_unmount_target\nstarts=(', cleaned)
+        self.assertLess(cleaned.index('fdisk /dev/'), cleaned.index('starts=('))
+        self.assertLess(cleaned.index('分区布局与预期不一致'), cleaned.index('dd if=/dev/zero'))
         lines=cleaned.splitlines()
         for i,line in enumerate(lines):
             if line.strip().startswith('mkfs.'):
@@ -206,8 +210,73 @@ PY
                 result = subprocess.run(['bash', '-c', script + 'n1_mount_matches 2 btrfs'])
                 self.assertEqual(result.returncode == 0, line == valid, line)
 
+    def test_install_preflight_and_partition_readback(self):
+        cleaned = module.clean(source)
+        plan = cleaned[cleaned.index('# N1 installation preflight'):cleaned.index('# N1: preserve existing')]
+        plan = plan.replace('/usr/libexec/n1/install-checks.sh', '"$lib"').replace(
+            'n1_factory_install_plan /.factory / ', 'n1_factory_install_plan "$src" "$live" ')
+        guard = cleaned[cleaned.index('starts=('):cleaned.index('echo "分区表写入完成。"')]
+        guard = guard.replace('/sys/class/block', '$sys')
+        script = """error_msg() { echo "$*" >&2; exit 1; }
+lsblk() { echo 512; }
+uname() { echo 6.18.69-flippy-95+; }
+""" + plan + 'echo BEFORE_FDISK\n' + guard + 'echo BEFORE_FORMAT\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            live = base/'live'
+            build = live/'etc/n1-build'
+            build.mkdir(parents=True)
+            (live/'etc/apk').mkdir()
+            (live/'etc/apk/world').write_text('base-files\n')
+            (live/'etc/openwrt_release').write_text("DISTRIB_RELEASE='25.12.2'\n")
+            (build/'source-commit').write_text('a'*40)
+            (build/'build-revision').write_text('r26 · aaaaaaa')
+            (build/'identity.json').write_text('{}')
+            (build/'upgrade-abi').write_text('1')
+            (build/'build.env').write_text('N1_SYSTEM=immortalwrt\nKERNEL_RELEASE=6.18.69-flippy-95+\n')
+            with tarfile.open(base/'rootfs.tar.gz', 'w:gz') as tar:
+                tar.add(live/'etc', arcname='etc')
+            with tarfile.open(base/'boot.tar.gz', 'w:gz') as tar:
+                tar.add(build/'build.env', arcname='zImage')
+            for name in ['boot-mode', 'boot-files.sha256', 'system-files.sha256']:
+                (base/name).write_text('1\n')
+            (base/'SHA256SUMS').write_text(''.join(
+                hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n'
+                for p in base.iterdir() if p.is_file()))
+            fields = []
+            for i, (start, size) in enumerate([(68,512), (800,1536), (2336,1536), (3872,3584)], 1):
+                part = base/f'mmcblk2p{i}'
+                part.mkdir()
+                for field, value in [('start', start), ('size', size)]:
+                    (part/field).write_text(str(value*2048))
+                    fields.append(part/field)
+
+            def check(stage, **override):
+                env = dict(os.environ, src=tmp, live=str(live), sys=tmp,
+                           lib=str(project/'files/common/usr/libexec/n1/install-checks.sh'),
+                           AMLOGIC_SOC='s905d', SHARED_FSTYPE='btrfs', EMMC_NAME='mmcblk2',
+                           EMMC_DEVPATH='/dev/mock', EMMC_SIZE=str(7456 << 20), K510='1')
+                env.update(override)
+                result = subprocess.run(['bash', '-uc', script], env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, stage == 2, result.stderr)
+                self.assertEqual('BEFORE_FDISK' in result.stdout, stage >= 1, result.stderr)
+                self.assertEqual('BEFORE_FORMAT' in result.stdout, stage == 2, result.stderr)
+
+            check(2)
+            check(0, EMMC_SIZE=str((3872+256) << 20))
+            check(0, K510='0')
+            for field in fields:
+                original = field.read_text()
+                field.write_text(str(int(original)+1))
+                check(1)
+                field.write_text(original)
+            (build/'source-commit').write_text('b'*40)
+            check(0)
+            (build/'source-commit').write_text('a'*40)
+            (base/'boot.tar.gz').write_bytes(b'broken')
+            check(0)
+
     def test_shared_factory_store(self):
-        import hashlib
         cleaned = module.clean(source)
         start = cleaned.index('store=/mnt/${EMMC_NAME}p4/.n1-upgrade')
         block = cleaned[start:cleaned.index('sync || error_msg "最终写入同步失败"', start)]
@@ -221,7 +290,8 @@ PY
                 manifest.append(hashlib.sha256(name.encode()).hexdigest() + '  ' + name)
             (Path(tmp) / 'SHA256SUMS').write_text('\n'.join(manifest) + '\n')
             block = block.replace('/mnt/${EMMC_NAME}p4', str(shared)).replace('/.factory/', tmp + '/')
-            subprocess.run(['bash', '-ec', block], check=True)
+            digest = hashlib.sha256((Path(tmp)/'SHA256SUMS').read_bytes()).hexdigest()
+            subprocess.run(['bash', '-ec', block], check=True, env=dict(os.environ, n1_digest=digest))
             self.assertEqual((shared / '.n1-upgrade/factory-2/rootfs.tar.gz').read_text(), 'rootfs.tar.gz')
             self.assertEqual((shared / 'user-file').read_text(), 'keep')
 
@@ -247,7 +317,6 @@ PY
             live=base/'live'; (live/'usr').mkdir(parents=True)
             (live/'usr/user-installed-file').write_text('must not migrate')
             block=block.replace('/.factory/rootfs.tar.gz',str(archive))
-            import hashlib
             checks=base/'system-files.sha256'
             checks.write_text(hashlib.sha256((factory/'usr/factory-file').read_bytes()).hexdigest()+'  usr/factory-file\n')
             block=block.replace('/.factory/system-files.sha256',str(checks))

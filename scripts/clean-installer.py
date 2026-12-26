@@ -25,7 +25,26 @@ def clean(source):
 fi
 
 ''' + anchor)
-    replace('# backup old bootloader\n', '''# N1: preserve existing eMMC bootloader by default.
+    # Move the unmodified upstream calculation ahead of the first disk operation.
+    a = source.index('# you can change ROOT size(MB)')
+    b = source.index('cat >>/tmp/fdisk.script <<EOF', a)
+    layout = source[a:b]
+    assert 'end4=$((DST_TOTAL_MB * 2048 - 1))' in layout
+    source = source[:a] + source[b:]
+    replace(next(line for line in source.splitlines() if line.startswith('EMMC_SIZE=')),
+            '''EMMC_SIZE=$(lsblk -bdn -o SIZE "$EMMC_DEVPATH") || error_msg "eMMC 容量读取失败"
+[[ "$EMMC_SIZE" =~ ^[1-9][0-9]{0,11}$ ]] || error_msg "eMMC 容量读取失败"''')
+    replace('# backup old bootloader\n', '''# N1 installation preflight
+[[ "$AMLOGIC_SOC" == s905d && "$SHARED_FSTYPE" == btrfs &&
+   $(lsblk -bdn -o LOG-SEC "$EMMC_DEVPATH") == 512 ]] || error_msg "不支持的安装分区布局"
+''' + layout + '''source /usr/libexec/n1/install-checks.sh || error_msg "出厂归档管理工具缺失"
+echo "校验固件并检查安装空间…"
+n1_kernel=$(uname -r) || error_msg "内核版本读取失败"
+n1_digest=$(n1_factory_install_plan /.factory / "$n1_kernel" "$((end4-start4+1))" "$K510") ||
+    error_msg "出厂归档身份校验失败或共享分区容量不足"
+echo "固件校验通过，安装空间充足。"
+
+# N1: preserve existing eMMC bootloader by default.
 [[ "${N1_WRITE_VENDOR_BOOTLOADER:-0}" == 1 ]] || ANDROID_UBOOT=""
 
 # backup old bootloader
@@ -62,7 +81,19 @@ n1_unmount_target
                 f'    mnt=""\n    if n1_mount_matches {number} {fs}; then mnt=mounted; fi')
     # Partition changes and formatting both generate hotplug events. Check
     # again before writes, even with the frontend's target mount guard active.
-    replace('echo "Partition complete."\n', 'echo "Partition complete."\nn1_unmount_target\n')
+    replace('echo "Partition complete."\n', '''n1_unmount_target
+starts=("$start1" "$start2" "$start3" "$start4")
+ends=("$end1" "$end2" "$end3" "$end4")
+for part in 1 2 3 4; do
+    node="/sys/class/block/${EMMC_NAME}p$part"
+    actual_start=$(cat "$node/start") || error_msg "分区起始位置读取失败"
+    actual_size=$(cat "$node/size") || error_msg "分区容量读取失败"
+    [[ "$actual_start" == "${starts[part-1]}" &&
+       "$actual_size" == "$((ends[part-1]-starts[part-1]+1))" ]] ||
+        error_msg "分区布局与预期不一致，已停止安装"
+done
+echo "Partition complete."
+''')
     replace('        rm -rf /boot/\'System Volume Information/\'\n', '')
     replace('        (cd /boot && tar cf - .) | tar xf -\n',
             '        tar -xzpf /.factory/boot.tar.gz || error_msg "出厂启动文件解压失败"\n        sha256sum -c /.factory/boot-files.sha256 >/dev/null || error_msg "启动文件校验失败"\n')
@@ -124,10 +155,11 @@ n1_unmount_target
     replace('echo "Successful installed, please unplug the USB, re-insert the power supply to start the openwrt."',
             '''n1_mount_matches 4 btrfs || error_msg "共享分区挂载核验失败"
 echo "正在保存并校验出厂文件…"
+[[ $(sha256sum /.factory/SHA256SUMS | cut -d' ' -f1) == "$n1_digest" ]] || error_msg "出厂归档校验失败"
 store=/mnt/${EMMC_NAME}p4/.n1-upgrade
 mkdir -m 700 "$store" "$store/factory-2" || error_msg "创建出厂归档目录失败"
 cp /.factory/{SHA256SUMS,boot-files.sha256,boot-mode,boot.tar.gz,rootfs.tar.gz,system-files.sha256} "$store/factory-2/" || error_msg "保存出厂归档失败"
-(cd "$store/factory-2" && sha256sum -c SHA256SUMS >/dev/null) || error_msg "出厂归档校验失败"
+(cd "$store/factory-2" && [[ $(sha256sum SHA256SUMS | cut -d' ' -f1) == "$n1_digest" ]] && sha256sum -c SHA256SUMS >/dev/null) || error_msg "出厂归档校验失败"
 sync || error_msg "最终写入同步失败"
 btrfs device stats -c /mnt/${EMMC_NAME}p4 || error_msg "共享分区存在文件系统错误"
 umount /mnt/${EMMC_NAME}p4 || error_msg "共享分区卸载失败"

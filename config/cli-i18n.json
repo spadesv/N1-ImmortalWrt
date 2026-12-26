@@ -14,8 +14,6 @@
   "无法唯一确定内置 eMMC，已停止安装。": "Cannot identify a unique internal eMMC device. Installation stopped.",
   "安装自动挂载保护缺失，已停止安装。": "The automount guard is missing. Installation stopped.",
   "出厂安装文件缺失，已停止安装。": "Factory installation files are missing. Installation stopped.",
-  "正在校验系统与引导文件…": "Verifying system and boot files…",
-  "出厂安装文件校验失败，已停止安装。": "Factory installation files failed verification. Installation stopped.",
   "出厂引导信息无效。": "Invalid factory boot information.",
   "目标设备：$target（内置 eMMC）": "Target device: $target (internal eMMC)",
   "安装模式：全新安装，不保留 U 盘密码与配置。": "Clean installation. The password and settings on the USB drive will not be retained.",
@@ -276,5 +274,15 @@
   "系统分区安装完成。": "System partition installed.",
   "重置未完成，请通过 SSH 查看日志。": "Factory reset could not finish. Check the log via SSH.",
   "无法核验 HomeProxy 和 sing-box 版本，已停止更新。": "Unable to verify HomeProxy and sing-box versions. Upgrade aborted.",
-  "保留配置会将 $name 从 $old 降级到 $new，已停止更新。": "Retaining settings would downgrade $name from $old to $new. Upgrade aborted."
+  "保留配置会将 $name 从 $old 降级到 $new，已停止更新。": "Retaining settings would downgrade $name from $old to $new. Upgrade aborted.",
+  "eMMC 容量读取失败": "Failed to read the eMMC capacity.",
+  "不支持的安装分区布局": "Unsupported installation partition layout.",
+  "出厂归档管理工具缺失": "The factory archive management tools are missing.",
+  "内核版本读取失败": "Failed to read the kernel version.",
+  "出厂归档身份校验失败或共享分区容量不足": "Factory archive verification failed or insufficient space on the shared partition.",
+  "固件校验通过，安装空间充足。": "Firmware verification passed. Sufficient space for installation.",
+  "分区起始位置读取失败": "Failed to read the partition start.",
+  "分区容量读取失败": "Failed to read the partition size.",
+  "分区布局与预期不一致，已停止安装": "The partition layout does not match the expected layout. Installation aborted.",
+  "校验固件并检查安装空间…": "Verifying firmware and available space…"
 }
