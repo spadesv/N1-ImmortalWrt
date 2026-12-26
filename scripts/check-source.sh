@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 SpadesV
 set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+python3 tests/test_i18n.py
 for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
 for file in config/*.env config/*/build.env; do
     bash -n "$file"

@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # SPDX-FileCopyrightText: 2026 SpadesV
 """Execute the complete finalizer on temporary files, without disk operations."""
+import json
 import os
 import runpy
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,6 +16,69 @@ from unittest.mock import patch
 
 project = Path(__file__).resolve().parents[1]
 packit = Path(sys.argv[1]).resolve()
+
+
+def check_confirmation(shell, source, end, env, cancelled):
+    # Only execute the confirmation guard. Replace all privileged steps with a marker.
+    start = source.index('printf ', source.index('set -eu'))
+    guard = source[start:source.index(end, start)]
+    assert '[yes/no]' in guard and 'read -r answer' in guard
+    command = [shell, '-c', cli['HELPER'] + 'set -eu\n' + guard + 'echo ACCEPTED\n']
+    for answer in ('', '\n', 'no\n', 'y\n', 'YES\n', 'yes', 'no\nyes\n', 'yes\n'):
+        result = subprocess.run(command, input=answer, env=env, text=True,
+                                capture_output=True, timeout=5)
+        accepted = answer == 'yes\n'
+        assert result.returncode == (0 if accepted else 1), (answer, result)
+        assert result.stdout.endswith(('ACCEPTED' if accepted else cancelled) + '\n'), result
+        assert ('ACCEPTED' in result.stdout) == accepted and not result.stderr, result
+
+    # Hang up while waiting for a reply. Synchronize on the actual prompt.
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], 5)[0], 'No confirmation prompt'
+            prompt = os.read(proc.stdout.fileno(), 4096)
+            assert b'[yes/no]' in prompt and b'ACCEPTED' not in prompt, prompt
+            proc.send_signal(signal.SIGHUP)
+            assert proc.wait(timeout=5) == -signal.SIGHUP
+            assert b'ACCEPTED' not in proc.stdout.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def check_progress(installer, env):
+    # Replay only individual display lines, never the commands between them.
+    stages = ('备份原有引导程序…', '引导程序备份完成。', '重建 eMMC 分区（原有分区：$p）…',
+              '分区表写入完成。', '创建文件系统…', '格式化启动分区及两个系统分区。',
+              '  BOOT     · FAT32', '  ROOTFS1  · Btrfs', '  ROOTFS2  · Btrfs',
+              '安装启动文件…', '正在写入启动文件…', '正在配置启动参数…', '启动文件安装完成。',
+              '安装系统文件…', '正在初始化根文件系统…', '正在写入系统文件…', '系统文件写入完成。',
+              '正在配置挂载点…', '正在创建初始只读快照…', '系统分区安装完成。',
+              '创建共享分区并保存出厂文件…', '正在保存并校验出厂文件…',
+              '安装完成。请执行 poweroff 关机，等待系统停止后断电，移除 U 盘，再重新上电。')
+    lines = installer.splitlines()
+    positions = []
+    for stage in stages:
+        hits = [i for i, line in enumerate(lines) if stage in line]
+        assert len(hits) == 1, (stage, hits)
+        positions.append(hits[0])
+    assert positions == sorted(positions), positions
+    assert installer.index('umount /mnt/${EMMC_NAME}p4 ||') < installer.index(stages[-1])
+    display = [lines[i].strip() for i in positions]
+    # Only simple echo commands are allowed in the replay.
+    catalog = json.loads((project / 'config/cli-i18n.json').read_text())
+    assert catalog['格式化启动分区及两个系统分区。'] == 'Formatting the boot partition and both system partitions.'
+    for stage, line in zip(stages, display):
+        source = f'#!/bin/bash\necho "{stage}"'
+        assert line == cli['localize'](source, catalog).splitlines()[-1], line
+    output = subprocess.check_output(['bash', '-c', cli['HELPER'] + '\n'.join(display)],
+                                     env=dict(env, p='4'), text=True, timeout=5)
+    expected = [catalog.get(stage, stage) if env['N1_LANG'] == 'en_US' else stage
+                for stage in stages]
+    assert output == ''.join(line.replace('$p', '4') + '\n' for line in expected), output
+
+
+cli = runpy.run_path(str(project / 'scripts/cli_i18n.py'))
 with tempfile.TemporaryDirectory() as directory:
     fixture = Path(directory)
     for name in ('mk_s905d_n1.sh', 'public_funcs', 'files/first_run.sh'):
@@ -153,9 +219,10 @@ if [ "$action" = disable ]; then rm -f "$TEST_RC"/K??"${initscript##*/}"; fi
             expected = '正在备份配置…' if lang == 'zh-cn' else 'Backing up configuration…'
             assert result.returncode and result.stdout.strip() == expected, result
             firstboot = (root / 'sbin/firstboot').read_text()
-            result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + firstboot],
-                                    input='no\n', env=env, text=True, capture_output=True)
-            assert result.returncode and cancel in result.stdout, result
+            check_confirmation('bash', firstboot, '# The upgrade helper', env, cancel)
+            check_confirmation('sh', (root / 'usr/sbin/n1-install').read_text(),
+                               'export N1_WRITE_VENDOR_BOOTLOADER=', env,
+                               '已取消安装。' if lang == 'zh-cn' else 'Installation cancelled.')
             stub = base / 'reset-stub'
             stub.write_text("""#!/bin/sh
 if [ "$1" = reset ]; then
@@ -169,6 +236,10 @@ fi
 """)
             stub.chmod(0o755)
             reset = firstboot.replace('/usr/libexec/n1/upgrade', str(stub))
+            result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + reset],
+                                    input='no\n', env=dict(env, MODE='early'),
+                                    text=True, capture_output=True, timeout=5)
+            assert result.returncode and cancel in result.stdout and not result.stderr, result
             for failure, msg in [('early', 'early failure'), ('late', 'late failure'),
                                  ('unknown', '无法确认重置状态，请查看更新日志。' if lang == 'zh-cn'
                                   else 'Cannot determine the reset status. Check the upgrade log.'),
@@ -184,9 +255,7 @@ fi
             assert subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID='11'),text=True) == '11\n'
             manual = subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID=''),input='11\n',text=True)
             assert manual.startswith('models\n' + ('请选择设备型号：' if lang == 'zh-cn' else 'Select the device model: '))
-            progress = next(line for line in installer.splitlines() if '格式化启动分区及两个系统分区' in line)
-            output = subprocess.check_output(['bash','-c',helper+progress],env=env,text=True)
-            assert output.strip() == ('格式化启动分区及两个系统分区。' if lang == 'zh-cn' else 'Formatting the boot partition and both system partitions.')
+            check_progress(installer, env)
         for name in ['S18n1-hardware', 'K89n1-hardware']:
             link = root / 'etc/rc.d' / name
             assert link.is_symlink() and link.resolve() == root / 'etc/init.d/n1-hardware'
