@@ -119,6 +119,32 @@ class FactoryInstall(unittest.TestCase):
             run(0)
             self.assertEqual(proof.read_text().splitlines(), ['requested'] * 3)
 
+    def test_fdisk_diagnostics(self):
+        cleaned = module.clean(source)
+        start = cleaned.index('if ! fdisk_output=')
+        end = cleaned.index('n1_unmount_target\nstarts=(', start)
+        block = cleaned[start:end].replace('/tmp/fdisk.script', '/dev/null')
+        self.assertIn('dd if=/root/BackupOldBootloader.img', block)
+        # Exercise the generated control flow with shell stubs and no disk access.
+        script = """
+EMMC_NAME=mock
+fdisk() { echo prompt; echo diagnostic >&2; return "$status"; }
+dd() { echo restore; }
+sync() { :; }
+""" + block + 'echo continue'
+        for status in ('0', '1'):
+            result = subprocess.run(['bash', '-uc', script], text=True, capture_output=True,
+                                    env=dict(os.environ, status=status))
+            self.assertEqual(result.returncode, int(status))
+            if status == '0':
+                self.assertEqual(result.stdout, 'continue\n')
+                self.assertEqual(result.stderr, '')
+            else:
+                self.assertIn('diagnostic', result.stderr)
+                self.assertIn('分区表写入失败', result.stdout)
+                self.assertIn('restore', result.stdout)
+                self.assertNotIn('continue', result.stdout)
+
     def test_install_progress(self):
         cleaned = module.clean(source)
         for part, message in [(1, '启动文件安装完成。'), (2, '系统分区安装完成。')]:

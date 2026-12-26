@@ -79,6 +79,10 @@ n1_unmount_target
     for number, fs in [('1', 'vfat'), ('2', 'btrfs')]:
         replace('    mnt=$(lsblk -l -o MOUNTPOINT | grep /mnt/${EMMC_NAME}p' + number + ')',
                 f'    mnt=""\n    if n1_mount_matches {number} {fs}; then mnt=mounted; fi')
+    # Capture interactive fdisk chatter, not errors. Preserve diagnostics and
+    # stop if the kernel did not observe the exact planned partition layout.
+    replace('fdisk /dev/${EMMC_NAME} </tmp/fdisk.script 2>/dev/null\nif [ $? -ne 0 ]; then\n',
+            'if ! fdisk_output=$(fdisk /dev/${EMMC_NAME} </tmp/fdisk.script 2>&1); then\n    printf "%s\\n" "$fdisk_output" >&2\n')
     # Partition changes and formatting both generate hotplug events. Check
     # again before writes, even with the frontend's target mount guard active.
     replace('echo "Partition complete."\n', '''n1_unmount_target
@@ -217,7 +221,6 @@ echo "安装完成。请执行 poweroff 关机，等待系统停止后断电，�
         literal = f'"{original}"'
         assert literal in source, f'Unknown installer message: {original}'
         source = source.replace(literal, f'"{translated}"')
-    # Follow N1-OpenWrt progress messages without its separate space-check stage.
     # Only report completion after unmounting, and keep snapshot output on its own line.
     replace('        echo "完成。"\n        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1',
             '        cd / || error_msg "无法进入目标目录"\n        umount /mnt/${EMMC_NAME}p1')

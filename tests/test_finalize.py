@@ -48,7 +48,8 @@ def check_confirmation(shell, source, end, env, cancelled):
 
 def check_progress(installer, env):
     # Replay only individual display lines, never the commands between them.
-    stages = ('备份原有引导程序…', '引导程序备份完成。', '重建 eMMC 分区（原有分区：$p）…',
+    stages = ('校验固件并检查安装空间…', '固件校验通过，安装空间充足。',
+              '备份原有引导程序…', '引导程序备份完成。', '重建 eMMC 分区（原有分区：$p）…',
               '分区表写入完成。', '创建文件系统…', '格式化启动分区及两个系统分区。',
               '  BOOT     · FAT32', '  ROOTFS1  · Btrfs', '  ROOTFS2  · Btrfs',
               '安装启动文件…', '正在写入启动文件…', '正在配置启动参数…', '启动文件安装完成。',
