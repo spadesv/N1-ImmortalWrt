@@ -250,7 +250,13 @@ PY
         guard = cleaned[cleaned.index('starts=('):cleaned.index('echo "分区表写入完成。"')]
         guard = guard.replace('/sys/class/block', '$sys')
         script = """error_msg() { echo "$*" >&2; exit 1; }
-lsblk() { echo 512; }
+lsblk() {
+    case "$*" in
+        "-bdnr -o LOG-SEC /dev/mock") echo "$sector"; return "$read_rc" ;;
+        "-bdn -o LOG-SEC /dev/mock") printf '%7s\\n' "$sector" ;;
+        *) return 1 ;;
+    esac
+}
 uname() { echo 6.18.69-flippy-95+; }
 """ + plan + 'echo BEFORE_FDISK\n' + guard + 'echo BEFORE_FORMAT\n'
         with tempfile.TemporaryDirectory() as tmp:
@@ -272,10 +278,12 @@ uname() { echo 6.18.69-flippy-95+; }
             with tarfile.open(base/'boot.tar.gz', 'w:gz') as tar:
                 tar.add(build/'build.env', arcname='zImage')
             for name in ['boot-mode', 'boot-files.sha256', 'system-files.sha256']:
-                (base/name).write_text('1\n')
-            (base/'SHA256SUMS').write_text(''.join(
-                hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n'
-                for p in base.iterdir() if p.is_file()))
+                (base/name).write_text('0\n' if name == 'boot-mode' else '1\n')
+            def write_manifest():
+                (base/'SHA256SUMS').write_text(''.join(
+                    hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n'
+                    for p in base.iterdir() if p.is_file() and p.name != 'SHA256SUMS'))
+            write_manifest()
             fields = []
             for i, (start, size) in enumerate([(68,512), (800,1536), (2336,1536), (3872,3584)], 1):
                 part = base/f'mmcblk2p{i}'
@@ -288,7 +296,8 @@ uname() { echo 6.18.69-flippy-95+; }
                 env = dict(os.environ, src=tmp, live=str(live), sys=tmp,
                            lib=str(project/'files/common/usr/libexec/n1/install-checks.sh'),
                            AMLOGIC_SOC='s905d', SHARED_FSTYPE='btrfs', EMMC_NAME='mmcblk2',
-                           EMMC_DEVPATH='/dev/mock', EMMC_SIZE=str(7456 << 20), K510='1')
+                           EMMC_DEVPATH='/dev/mock', EMMC_SIZE='7818182656', K510='0',
+                           sector='512', read_rc='0')
                 env.update(override)
                 result = subprocess.run(['bash', '-uc', script], env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode == 0, stage == 2, result.stderr)
@@ -297,7 +306,10 @@ uname() { echo 6.18.69-flippy-95+; }
 
             check(2)
             check(0, EMMC_SIZE=str((3872+256) << 20))
-            check(0, K510='0')
+            check(0, K510='1')
+            check(0, read_rc='1')
+            for sector in ('4096', '', '512\n512', '512x'):
+                check(0, sector=sector)
             for field in fields:
                 original = field.read_text()
                 field.write_text(str(int(original)+1))
@@ -306,8 +318,11 @@ uname() { echo 6.18.69-flippy-95+; }
             (build/'source-commit').write_text('b'*40)
             check(0)
             (build/'source-commit').write_text('a'*40)
+            (base/'boot-mode').write_text('1\n')
+            write_manifest()
+            check(2, K510='1')
             (base/'boot.tar.gz').write_bytes(b'broken')
-            check(0)
+            check(0, K510='1')
 
     def test_shared_factory_store(self):
         cleaned = module.clean(source)

@@ -32,11 +32,14 @@ fi
     assert 'end4=$((DST_TOTAL_MB * 2048 - 1))' in layout
     source = source[:a] + source[b:]
     replace(next(line for line in source.splitlines() if line.startswith('EMMC_SIZE=')),
-            '''EMMC_SIZE=$(lsblk -bdn -o SIZE "$EMMC_DEVPATH") || error_msg "eMMC 容量读取失败"
+            '''EMMC_SIZE=$(lsblk -bdnr -o SIZE "$EMMC_DEVPATH") || error_msg "eMMC 容量读取失败"
 [[ "$EMMC_SIZE" =~ ^[1-9][0-9]{0,11}$ ]] || error_msg "eMMC 容量读取失败"''')
     replace('# backup old bootloader\n', '''# N1 installation preflight
-[[ "$AMLOGIC_SOC" == s905d && "$SHARED_FSTYPE" == btrfs &&
-   $(lsblk -bdn -o LOG-SEC "$EMMC_DEVPATH") == 512 ]] || error_msg "不支持的安装分区布局"
+[[ "$AMLOGIC_SOC" == s905d && "$SHARED_FSTYPE" == btrfs ]] || error_msg "不支持的安装分区布局"
+# Raw output avoids the column padding in lsblk's default table.
+n1_log_sec=$(lsblk -bdnr -o LOG-SEC "$EMMC_DEVPATH") || error_msg "无法读取 eMMC 逻辑扇区大小"
+[[ "$n1_log_sec" =~ ^[1-9][0-9]*$ ]] || error_msg "无法读取 eMMC 逻辑扇区大小"
+[[ "$n1_log_sec" == 512 ]] || error_msg "仅支持逻辑扇区大小为 512 字节的 eMMC"
 ''' + layout + '''source /usr/libexec/n1/install-checks.sh || error_msg "出厂归档管理工具缺失"
 echo "校验固件并检查安装空间…"
 n1_kernel=$(uname -r) || error_msg "内核版本读取失败"

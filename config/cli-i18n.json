@@ -276,6 +276,8 @@
   "无法核验 HomeProxy 和 sing-box 版本，已停止更新。": "Unable to verify HomeProxy and sing-box versions. Upgrade aborted.",
   "保留配置会将 $name 从 $old 降级到 $new，已停止更新。": "Retaining settings would downgrade $name from $old to $new. Upgrade aborted.",
   "eMMC 容量读取失败": "Failed to read the eMMC capacity.",
+  "无法读取 eMMC 逻辑扇区大小": "Failed to read the eMMC logical sector size.",
+  "仅支持逻辑扇区大小为 512 字节的 eMMC": "Only eMMC devices with 512-byte logical sectors are supported.",
   "不支持的安装分区布局": "Unsupported installation partition layout.",
   "出厂归档管理工具缺失": "The factory archive management tools are missing.",
   "内核版本读取失败": "Failed to read the kernel version.",
