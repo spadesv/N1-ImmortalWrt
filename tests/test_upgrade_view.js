@@ -105,6 +105,8 @@ async function test(keep, fail, targetAddress, expectedHost,
                     'running\nvalidating', 'running\npreparing', 'running\nwriting',
                     'running\nverifying', 'running\nboot', 'running\nfinishing', 'done'
                 ];
+                if (writeFailure === 'no-reason')
+                    return { code: 0, stdout: 'failed' };
                 if (writeFailure)
                     return { code: 0, stdout: 'failed\nN1_ERROR: 写入校验未通过\nsha256sum: mismatch' };
                 if (disconnectOnReboot && upgradePolls >= 6) {
@@ -146,6 +148,13 @@ async function test(keep, fail, targetAddress, expectedHost,
         for (let i = 0; i < 7; i++) {
             poll();
             await new Promise(setImmediate);
+            if (writeFailure) {
+                assert.equal(modal.title, '重置失败');
+                assert.equal(textOf(modal.children[0]), writeFailure === 'no-reason'
+                    ? '请通过 SSH 查看更新日志。' : '写入校验未通过');
+                assert.deepEqual(reconnects, []);
+                return;
+            }
             if (i === 2) assert.equal(modal.children[0].textContent, '正在恢复系统文件…');
         }
         assert.deepEqual(reconnects, [expectedHost]);
@@ -301,6 +310,8 @@ async function testShutdown() {
 
 (async function() {
     await testShutdown();
+    await test(false, false, defaultIP, null, { reset: true, writeFailure: true });
+    await test(false, false, defaultIP, null, { reset: true, writeFailure: 'no-reason' });
     await test(false, false, defaultIP, defaultIP, { reset: true });
     await test(true, false, defaultIP, '10.20.3.42:8443');
     await test(false, false, defaultIP, defaultIP);

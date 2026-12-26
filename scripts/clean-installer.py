@@ -68,7 +68,7 @@ n1_unmount_target
             '        tar -xzpf /.factory/boot.tar.gz || error_msg "出厂启动文件解压失败"\n        sha256sum -c /.factory/boot-files.sha256 >/dev/null || error_msg "启动文件校验失败"\n')
     a = source.index('        COPY_SRC=')
     b = source.index('        echo "Copy complete."', a)
-    source = source[:a] + '''        echo "正在安装出厂系统文件 ..."
+    source = source[:a] + '''        echo "正在安装出厂系统文件…"
         tar -xzpf /.factory/rootfs.tar.gz || error_msg "出厂系统解压失败"
         sha256sum -c /.factory/system-files.sha256 >/dev/null || error_msg "系统文件校验失败"
         cp /.factory/SHA256SUMS etc/n1-build/factory.sha256 || error_msg "保存出厂校验清单失败"
@@ -135,6 +135,55 @@ echo "安装完成。请执行 poweroff 关机，等待系统停止后断电，�
     source = source.replace('        umount -f /mnt/${EMMC_NAME}p2\n', '        umount /mnt/${EMMC_NAME}p2 || error_msg "根分区卸载失败"\n')
     assert 'docker' not in source.lower() and 'adguard' not in source.lower()
     assert 'tar cf - $src' not in source and '(cd /boot &&' not in source
+    # The N1 frontend supplies the model ID. List models only for manual selection.
+    a = source.index('echo "Please select s9xxx box model:"')
+    b = source.index('# For [luci-app-amlogic]', a)
+    source = source[:a] + source[b:]
+    replace('    echo -n "Please choose: "', '    display_database\n    echo -n "请选择设备型号："')
+    # Translate only complete message literals. Preserve commands and device identifiers.
+    messages = {
+        "Cannot find the root partition!": "找不到根分区。",
+        "The device name is empty and cannot be recognized.": "无法识别设备名称。",
+        "The [ ${op_release} ] file is missing.": "找不到文件：${op_release}",
+        "Current device: ${MYDEVICE_NAME} [ amlogic ]": "当前设备：${MYDEVICE_NAME} [ amlogic ]",
+        "you are running in emmc mode, please boot system with usb or tf card!": "请先从本固件的 U 盘系统启动。",
+        "No emmc can be found to install the openwrt system!": "未找到内置 eMMC。",
+        "[ /etc/model_database.txt ] file is missing.": "找不到设备型号数据库 /etc/model_database.txt。",
+        "Input error, exit!": "设备型号无效，已停止安装。",
+        "/boot/dtb/amlogic/${FDTFILE} does not exist!": "找不到设备树文件 /boot/dtb/amlogic/${FDTFILE}。",
+        "Backup bootloader -> [ BackupOldBootloader.img ] ... ": "正在备份引导程序至 BackupOldBootloader.img…",
+        "Backup bootloader complete.": "引导程序备份完成。",
+        "A total of [ $p ] old partitions on EMMC will be deleted": "即将删除 eMMC 上的 $p 个原有分区。",
+        "The fdisk partition fails, Please try again.": "eMMC 分区失败。",
+        "Partition complete.": "分区完成。",
+        "Write Mainline bootloader: [ ${MAINLINE_UBOOT} ]": "正在写入主线引导程序：${MAINLINE_UBOOT}",
+        "Write Android bootloader: [ ${ANDROID_UBOOT} ]": "正在写入厂商引导程序：${ANDROID_UBOOT}",
+        "Did not change the original bootloader.": "已保留原有引导程序。",
+        "Start creating file system ... ": "正在创建文件系统…",
+        "Create a boot file system ... ": "正在创建启动文件系统…",
+        "format boot partiton...": "正在格式化启动分区…",
+        "format rootfs1 partiton...": "正在格式化系统分区 1…",
+        "format rootfs2 partiton...": "正在格式化系统分区 2…",
+        "Wait for the boot file system to mount ... ": "正在等待启动分区挂载…",
+        "Not mounted successfully, try again ...": "挂载失败，正在重试…",
+        "Cannot mount the boot file system, give up!": "无法挂载启动分区，已停止安装。",
+        "Successfully mounted.": "挂载成功。",
+        "Successfully mounted": "挂载成功。",
+        "copy boot ...": "正在安装启动文件…",
+        "Edit uEnv.txt ...": "正在更新 uEnv.txt…",
+        "complete.": "完成。",
+        "Wait for the rootfs file system to mount ... ": "正在等待根分区挂载…",
+        "Cannot mount rootfs file system, give up!": "无法挂载根分区，已停止安装。",
+        "Create folder ... ": "正在创建目录…",
+        "Copy complete.": "系统文件安装完成。",
+        "Edit configuration file ...": "正在更新配置文件…",
+        "Create initial etc snapshot -> .snapshots/etc-000": "正在创建初始配置快照 .snapshots/etc-000…",
+        "Create a shared file system.": "正在创建共享分区文件系统…"
+    }
+    for original, translated in messages.items():
+        literal = f'"{original}"'
+        assert literal in source, f'Unknown installer message: {original}'
+        source = source.replace(literal, f'"{translated}"')
     return source
 
 

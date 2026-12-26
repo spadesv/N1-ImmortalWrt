@@ -118,7 +118,7 @@ function monitor(keep, defaultAddress, reset = false) {
             if (state === 'failed') {
                 window.clearInterval(timer);
                 ui.showModal(reset ? _('Factory reset failed') : _('Upgrade failed'), [
-                    E('p', {}, failureReason(phase) || (reset ? _('Factory reset failed') : _('Upgrade could not finish. Check the upgrade log via SSH.'))),
+                    E('p', {}, failureReason(phase) || (reset ? _('Check the upgrade log via SSH.') : _('Upgrade could not finish. Check the upgrade log via SSH.'))),
                     E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, _('Close'))
                 ]);
             }

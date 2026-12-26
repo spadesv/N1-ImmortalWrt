@@ -156,6 +156,34 @@ if [ "$action" = disable ]; then rm -f "$TEST_RC"/K??"${initscript##*/}"; fi
             result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + firstboot],
                                     input='no\n', env=env, text=True, capture_output=True)
             assert result.returncode and cancel in result.stdout, result
+            stub = base / 'reset-stub'
+            stub.write_text("""#!/bin/sh
+if [ "$1" = reset ]; then
+    if [ "$MODE" = early ]; then echo 'N1_ERROR: early failure' >&2; exit 1; fi
+    echo 192.0.2.1
+else
+    echo failed
+    if [ "$MODE" = late ]; then echo 'N1_ERROR: late failure'; echo 'internal detail'; fi
+fi
+""")
+            stub.chmod(0o755)
+            reset = firstboot.replace('/usr/libexec/n1/upgrade', str(stub))
+            for failure, msg in [('early', 'early failure'), ('late', 'late failure'),
+                                 ('empty', '重置失败，请查看更新日志。' if lang == 'zh-cn'
+                                  else 'Reset failed. Check the upgrade log.')]:
+                result = subprocess.run(['bash', '-c', 'id() { echo 0; }\n' + reset],
+                                        input='yes\n', env=dict(env, MODE=failure),
+                                        text=True, capture_output=True)
+                assert result.returncode and result.stderr.strip() == msg, result
+            installer = (root / 'usr/sbin/openwrt-install-amlogic').read_text()
+            model = installer[installer.index('if [[ -n "${SPECIFY_ID}" ]]'):installer.index('if [[ "${boxtype}" -eq "99" ]]')]
+            script = helper + 'display_database() { echo models; }\n' + model + 'echo "$boxtype"'
+            assert subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID='11'),text=True) == '11\n'
+            manual = subprocess.check_output(['bash','-c',script],env=dict(env,SPECIFY_ID=''),input='11\n',text=True)
+            assert manual.startswith('models\n' + ('请选择设备型号：' if lang == 'zh-cn' else 'Select the device model: '))
+            progress = next(line for line in installer.splitlines() if '正在格式化启动分区' in line)
+            output = subprocess.check_output(['bash','-c',helper+progress],env=env,text=True)
+            assert output.strip() == ('正在格式化启动分区…' if lang == 'zh-cn' else 'Formatting the boot partition…')
         for name in ['S18n1-hardware', 'K89n1-hardware']:
             link = root / 'etc/rc.d' / name
             assert link.is_symlink() and link.resolve() == root / 'etc/init.d/n1-hardware'

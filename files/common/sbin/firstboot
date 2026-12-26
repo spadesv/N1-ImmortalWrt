@@ -5,15 +5,24 @@ set -eu
 [[ $(id -u) == 0 ]] || { echo '请以 root 身份执行。' >&2; exit 1; }
 echo '此操作将恢复当前固件的默认设置，并移除登录密码及自行安装的软件包。共享分区中的用户数据将予以保留。'
 printf '确定要恢复出厂设置吗？[yes/no]（默认：no）'
-read -r answer
+read -r answer || answer=
 [[ "$answer" == yes ]] || { echo '已取消。'; exit 1; }
-address=$(/usr/libexec/n1/upgrade reset yes)
+# The upgrade helper uses a machine-readable prefix for LuCI.
+upgrade() {
+    /usr/libexec/n1/upgrade "$@" 2> >(sed 's/^N1_ERROR: //' >&2)
+}
+address=$(upgrade reset yes)
 echo "正在恢复出厂设置，请勿关闭电源。重启后请使用默认管理地址 $address 重新连接。"
-while status=$(/usr/libexec/n1/upgrade status); do
+while status=$(upgrade status); do
     case "$status" in
         running*) sleep 2 ;;
         done) exit 0 ;;
-        *) echo "$status" >&2; exit 1 ;;
+        failed$'\nN1_ERROR: '?*)
+            reason=${status#*$'\nN1_ERROR: '}
+            printf '%s\n' "${reason%%$'\n'*}" >&2
+            exit 1 ;;
+        failed) echo '重置失败，请查看更新日志。' >&2; exit 1 ;;
+        *) echo '无法确认重置状态，请查看更新日志。' >&2; exit 1 ;;
     esac
 done
 exit 1
