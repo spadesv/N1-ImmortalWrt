@@ -35,7 +35,7 @@ cmp "$project/files/common/usr/libexec/n1/install-checks.sh" "$root/usr/libexec/
 source "$project/files/common/usr/libexec/n1/install-checks.sh"
 n1_factory_verify "$root/.factory" "$root" "$KERNEL_RELEASE"
 (cd "$temp/boot"; sha256sum -c "$root/.factory/boot-files.sha256")
-python3 - "$root/.factory/rootfs.tar.gz" "$root/.factory/boot.tar.gz" "$temp/boot" "$root" "$KERNEL_RELEASE" "$project/dist/kernel-audit.json" <<'PYFACTORY'
+python3 - "$root/.factory/rootfs.tar.gz" "$root/.factory/boot.tar.gz" "$temp/boot" "$root" "$KERNEL_RELEASE" "$project/dist/kernel-audit.json" "$project/scripts" <<'PYFACTORY'
 import hashlib,json,sys,tarfile
 from pathlib import Path
 if not __debug__:
@@ -49,12 +49,19 @@ with tarfile.open(sys.argv[1]) as archive:
     assert (Path(sys.argv[4]) / shutdown.name).readlink() == Path(shutdown.linkname)
     files = ('etc/fstab', 'etc/config/fstab', 'etc/init.d/umount', 'etc/apk/world', 'etc/n1-build/build.env', 'etc/uci-defaults/zz-spadesv-n1', 'etc/rc.common',
              'usr/share/ucode/luci/template/header.ut', 'usr/lib/lua/luci/i18n/n1.zh-cn.lmo',
-             'www/luci-static/resources/n1/upgrade.js', 'www/luci-static/resources/view/system/flash.js',
+             'etc/n1-build/luci-upstream.json', 'www/luci-static/resources/view/system/flash.js',
              'www/luci-static/resources/ui.js')
     # APK resolves generic packages. Both boot paths must use the Flippy payload.
     release = sys.argv[5]
     config = (Path(sys.argv[3]) / f'config-{release}').read_text().splitlines()
     root = Path(sys.argv[4])
+    sys.path.insert(0, sys.argv[7])
+    import luci_assets
+    generated = luci_assets.inventory(root)
+    sums = (root/'.factory/system-files.sha256').read_text().splitlines()
+    for path in generated:
+        assert hashlib.sha256((root/path).read_bytes()).hexdigest() + '  ' + path in sums, path
+    files += tuple(generated) + tuple(luci_assets.fingerprint(root))
     mounts = [line.split() for line in (root / 'etc/fstab').read_text().splitlines()
               if line.strip() and not line.lstrip().startswith('#')]
     assert [row[2:4] for row in mounts if row[1] == '/'] == [['btrfs', 'compress=zstd:1']], 'etc/fstab'

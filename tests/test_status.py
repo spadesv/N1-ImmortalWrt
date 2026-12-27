@@ -39,22 +39,15 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(original)
     with patch.dict('os.environ', {'N1_BUILD_NUMBER': '24.10', 'GITHUB_RUN_NUMBER': '38', 'GITHUB_RUN_ATTEMPT': '3'}):
         m.customize(root)
-    result=path.read_text()
-    assert result.index("_('Kernel Version')") < result.index("_('Firmware Maintainer')") < result.index("_('Local Time')")
-    assert "boardinfo.kernel" in result and 'cpuusage.cpuusage' in result
-    assert result.count("'SpadesV'")==1
-    assert ' (r24.10 · 09ffd36)' in result
-    assert (root/'etc/n1-build/build-revision').read_text() == 'r24.10 · 09ffd36\n'
-    assert header.read_text() == template.replace('"></script>', '-n1-r24.10-09ffd36"></script>')
-    # LuCI uses the version of luci.js on every L.require() request. A cached
-    # copy of n1/upgrade.js from the same LuCI package must miss after a reflash.
-    def module_url(code, module):
-        version = code.split('luci.js?v=', 1)[1].split('"', 1)[0]
-        return '/luci-static/resources/' + module + '.js?v=' + version.replace('{{ pkgs_update_time }}', '100')
-    next_header = m.version_luci_header(template, 'r25 · 09ffd36')
-    for module in ('n1/upgrade', 'view/system/flash'):
-        assert len({module_url(code, module) for code in (template, header.read_text(), next_header)}) == 3
-    assert 'style:' not in result and 'class:' not in result
+    assert path.read_text()==original and header.read_text()==template
+    extension, = path.parent.glob('11_n1_*.js')
+    result = extension.read_text()
+    assert result == m.status_extension('r24.10 · 09ffd36')
+    assert result.count("'SpadesV'")==1 and 'style:' not in result
+    assert (root/'etc/n1-build/build-revision').read_text().strip() == 'r24.10 · 09ffd36'
+    digest = m.hashlib.sha256(result.encode()).hexdigest()[:16]
+    assert extension.name == f'11_n1_{digest}.js'
+    assert digest != m.hashlib.sha256(m.status_extension('r25 · 09ffd36').encode()).hexdigest()[:16]
     blob=(root/'usr/lib/lua/luci/i18n/n1.zh-cn.lmo').read_bytes()
     offset=struct.unpack('>I',blob[-4:])[0]
     entries=[struct.unpack('>IIII',blob[i:i+16]) for i in range(offset,len(blob)-4,16)]
@@ -74,21 +67,5 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m.sfh(b'Do not disconnect power. Keep a bootable USB drive for recovery.') not in messages
     assert "href: 'https://github.com/spadesv/N1-ImmortalWrt'" in result
     assert "rel: 'noopener noreferrer'" in result
-    javascript = """
-const assert = require('node:assert/strict');
-const _ = text => text;
-const E = (tag, attributes, children) => ({ tag, attributes, children });
-const boardinfo = { release: 'release', kernel: 'kernel' };
-const systeminfo = { localtime: 'time' }, cpuusage = { cpuusage: 'cpu' };
-""" + result + """
-assert.equal(fields[4], 'Firmware Maintainer');
-assert.equal(fields[5].tag, 'span');
-assert.deepEqual(fields[5].attributes, {});
-assert.equal(fields[5].children[0].tag, 'a');
-assert.equal(fields[5].children[0].children, 'SpadesV');
-assert.equal(fields[5].children[0].attributes.href, 'https://github.com/spadesv/N1-ImmortalWrt');
-assert.equal(fields[5].children[1], ' (r24.10 · 09ffd36)');
-assert.equal(fields[6], 'Local Time');
-"""
-    subprocess.run(['node', '-'], input=javascript, text=True, check=True)
-print('Native row placement, build-specific LuCI asset URLs, and compiled Chinese catalog checks passed.')
+    subprocess.run(['node', project/'tests/test_status_extension.js', extension], check=True)
+print('Native row placement, independent cache key and compiled Chinese catalog checks passed.')

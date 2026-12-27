@@ -23,7 +23,16 @@ with tempfile.TemporaryDirectory() as tmp:
     (boot/'uEnv.txt').write_text('APPEND=root=UUID=test rootflags=compress=zstd:1\n')
     shutdown = root/'etc/rc.d/K90umount'
     shutdown.symlink_to('../init.d/umount')
-    files=['etc/init.d/umount', 'etc/apk/world', 'etc/n1-build/build.env', 'etc/uci-defaults/zz-spadesv-n1',
+    luci = ['www/luci-static/resources/n1/'+name+'_1234567890abcdef.js' for name in ('upload','upgrade')]
+    luci += ['www/luci-static/resources/view/status/include/11_n1_1234567890abcdef.js',
+             'www/luci-static/resources/view/status/include/10_system.js',
+             'www/luci-static/resources/view/system/n1_flash_1234567890abcdef.js',
+             'www/luci-static/resources/view/system/n1-poweroff.js','etc/n1-build/luci-upstream.json']
+    luci += ['usr/share/luci/menu.d/'+x+'.json' for x in ('luci-mod-system','zz-n1-system','n1-poweroff')]
+    luci += ['usr/share/rpcd/acl.d/'+x+'.json' for x in ('luci-mod-system','n1-flash','n1-poweroff')]
+    stock = runpy.run_path(str(project/'scripts/luci_assets.py'))['STOCK']
+    inputs = [name for paths in stock.values() for name in paths]
+    files=[*inputs,*luci,'etc/init.d/umount', 'etc/apk/world', 'etc/n1-build/build.env', 'etc/uci-defaults/zz-spadesv-n1',
            'etc/rc.common', 'etc/rc.local.orig',
            'usr/bin/sing-box','usr/sbin/emmc','usr/sbin/n1-install','sbin/firstboot',
            'etc/init.d/n1-hardware','usr/libexec/n1/network-sync.sh','lib/modules/test/kernel/example.ko',
@@ -32,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
            *['usr/libexec/n1/'+x+'.sh' for x in 'boot-slots transaction engine factory-store runtime-confirm device-writer root-populate upgrade-device'.split()],
            'usr/libexec/n1/mounts.sh','usr/libexec/n1/install-checks.sh','etc/hotplug.d/block/10-mount',
            'usr/share/ucode/luci/template/header.ut','usr/lib/lua/luci/i18n/n1.zh-cn.lmo',
-           'www/luci-static/resources/n1/upgrade.js','www/luci-static/resources/ui.js',
+           'www/luci-static/resources/ui.js',
            'www/luci-static/resources/view/system/flash.js','etc/n1-build/identity.json','etc/n1-build/upgrade-abi',
            'etc/n1-build/source-commit','etc/n1-build/apk-keys.sha256','usr/share/n1/NOTICE']
     for name in files:
@@ -105,7 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['sha256sum','-c','SHA256SUMS'],cwd=factory,check=True,stdout=subprocess.DEVNULL)
     system_paths = {line.split('  ', 1)[1] for line in (factory/'system-files.sha256').read_text().splitlines()}
     assert {'usr/share/ucode/luci/template/header.ut', 'usr/lib/lua/luci/i18n/n1.zh-cn.lmo',
-            'www/luci-static/resources/n1/upgrade.js'} <= system_paths
+            *luci} <= system_paths
     verify = (project/'scripts/verify-image.sh').read_text().split("<<'PYFACTORY'\n", 1)[1].split('\nPYFACTORY', 1)[0]
     audit = Path(tmp) / 'kernel-audit.json'
     digest = hashlib.sha256(b'vermagic=test SMP').hexdigest()
@@ -117,8 +126,14 @@ with tempfile.TemporaryDirectory() as tmp:
         'docker': {'issues': [], 'module_sha256': {'br_netfilter.ko': digest}},
         'dae': {'issues': [], 'module_sha256': {'cls_bpf.ko': digest}},
     }}))
-    command = [sys.executable, '-c', verify, factory/'rootfs.tar.gz', factory/'boot.tar.gz', boot, root, 'test', audit]
+    command = [sys.executable, '-c', verify, factory/'rootfs.tar.gz', factory/'boot.tar.gz', boot, root, 'test', audit, project/'scripts']
     subprocess.run(command, check=True)
+    for name in (luci[0], 'usr/share/rpcd/acl.d/n1-flash.json', 'usr/share/luci/menu.d/zz-n1-system.json'):
+        saved = (root/name).read_bytes()
+        (root/name).write_bytes(b'changed after packaging')
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        assert rejected.returncode and name in rejected.stderr
+        (root/name).write_bytes(saved)
     for file in (root/'etc/fstab', root/'etc/config/fstab', boot/'uEnv.txt'):
         saved = file.read_text()
         file.write_text(saved.replace('zstd:1', 'zstd:6'))

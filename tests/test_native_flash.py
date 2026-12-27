@@ -24,7 +24,7 @@ source = """'use strict';
 'require fs';
 'require ui';
 
-const isReadonlyView = false;
+const isReadonlyView = !L.hasViewPermission();
 const callSystemValidateFirmwareImage = rpc.declare({});
 function findStorageSize() {}
 
@@ -98,11 +98,12 @@ assert.equal(messages.length, 1);
 
 stock = {"luci-mod-system-flash": {
     "read": {
-        "cgi-io": ["backup", "download"],
+        "cgi-io": ["backup", "download"], "ubus": {"file":["read"]},
         "file": {"/sbin/sysupgrade --list-backup": ["exec"],
                  "/lib/upgrade/platform.sh": ["list"]}
     },
     "write": {
+        "cgi-io": ["upload"],
         "ubus": {"file": ["exec", "write"], "system": ["validate_firmware_image"]},
         "file": {
             "/sbin/sysupgrade --test /tmp/firmware.bin": ["exec"],
@@ -113,7 +114,7 @@ stock = {"luci-mod-system-flash": {
         }
     }
 }}
-acl = module.integrate_acl(stock)["luci-mod-system-flash"]
+acl = module.integrate_acl(stock)["n1-flash"]
 assert acl["read"]["cgi-io"] == ["download"]
 assert "/sbin/sysupgrade --list-backup" not in acl["read"]["file"]
 assert acl["write"]["file"]["/usr/libexec/n1/upgrade"] == ["exec"]
@@ -126,18 +127,21 @@ assert acl["read"]["file"]["/.reserved/openwrt_config.tar.gz"] == ["read"]
 assert acl["read"]["file"]["/etc/amlogic_backup_list.conf"] == ["read"]
 menu = {'admin/system/reboot': {'action': {'type': 'view', 'path': 'system/reboot'},
                               'order': 90},
-        'admin/system/flash': {'order': 70}}
-ordered = module.integrate_menu(menu)
+        'admin/system/flash': {'order': 70, 'title': 'Backup / Flash Firmware',
+            'depends': {'acl': ['luci-mod-system-flash']}, 'action': {'type':'view','path':'system/flash'}}}
+ordered = module.integrate_menu(menu, 'system/n1_flash_test')
 shutdown = json.loads((project / 'files/common/usr/share/luci/menu.d/n1-poweroff.json').read_text())
 assert 95 < ordered['admin/system/reboot']['order'] < shutdown['admin/system/n1-poweroff']['order']
-assert ordered['admin/system/flash'] == {'order': 70}
+assert ordered['admin/system/flash'] == {'action': {'type':'view','path':'system/n1_flash_test'},
+                                          'depends': {'acl':['n1-flash']}}
+assert menu['admin/system/flash']['order'] == 70 and menu['admin/system/reboot']['order'] == 90
 
 runtime = r'''
 const assert = require('node:assert/strict');
 const { flash, upgrade } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const n1Upgrade = new Function('baseclass', 'document', upgrade)({ extend: x => x }, { documentElement: { lang: 'en' } });
 assert.deepEqual(n1Upgrade.commandArgs(['list']), ['--lang=en', 'list']);
-async function test(code, reject, restored = '', expectedHosts = []) {
+async function test(code, reject, restored = '', expectedHosts = [], readonly = false) {
     const notifications = [];
     const reconnects = [];
     let hidden = 0, submitted = 0, modal;
@@ -161,8 +165,11 @@ async function test(code, reject, restored = '', expectedHosts = []) {
         if (reject) throw new Error('RPC failure');
         return { code, stdout: restored, stderr: code ? 'restore failed' : '' };
     }};
+    const upload = { uploadFile: async path => {
+        assert.equal(path, '/tmp/n1-config.tar.gz');
+        return { sha256sum: digest };
+    }};
     const ui = {
-        uploadFile: async () => ({ sha256sum: digest }),
         showModal(title, children) { modal = { title, children }; },
         hideModal() { modal = null; hidden++; },
         addNotification(...args) { notifications.push(args); },
@@ -188,14 +195,24 @@ async function test(code, reject, restored = '', expectedHosts = []) {
         section() { const s = new Section(); this.sections.push(s); return s; }
         render() { return Promise.all(this.sections.map(s => s.render())); }
     }
-    const view = new Function('view', 'fs', 'ui', 'E', '_', 'rpc', 'window', 'L', 'form', 'n1Upgrade', flash)(
+    const view = new Function('view', 'fs', 'ui', 'E', '_', 'rpc', 'window', 'L', 'form', 'n1Upgrade', 'n1Upload', flash)(
         { extend: x => x }, api, ui, E, x => x,
         { getSessionID: () => 'session' }, { location: { host: 'router.lan' } },
-        { env: { cgi_base: '/cgi-bin' }, hasViewPermission: () => true,
+        { env: { cgi_base: '/cgi-bin' }, hasViewPermission: () => !readonly,
           resolveDefault: (p, fallback) => p.catch(() => fallback),
           bind: (fn, ctx, ...args) => fn.bind(ctx, ...args) },
-        { JSONMap, NamedSection: Section }, n1Upgrade);
+        { JSONMap, NamedSection: Section }, n1Upgrade, upload);
     await view.render();
+    assert.equal(map.readonly, readonly);
+    if (readonly) {
+        api.read = async () => './etc/config/';
+        await field.load('config');
+        value = './etc/hosts';
+        api.write = () => assert.fail('read-only write');
+        await view.handleBackupSave(map);
+        assert.deepEqual(calls, []);
+        return;
+    }
     await view.handleRestore({});
     assert.equal(modal.title, 'Apply backup?');
     assert.deepEqual(modal.children[1].children, ['./etc/config/network']);
@@ -287,19 +304,22 @@ async function test(code, reject, restored = '', expectedHosts = []) {
     await test(0, false);
     await test(1, false);
     await test(0, true);
+    await test(0, false, '', [], true);
 })().catch(e => { console.error(e); process.exit(1); });
 '''
-upgrade = (project / 'files/common/www/luci-static/resources/n1/upgrade.js').read_text()
+upgrade = (project / 'files/luci/upgrade.js').read_text()
 compact = re.sub(r'\s*([=(){},:;\[\]])\s*', r'\1', source).strip()
 for variant in (patched, module.integrate_view(compact)):
     result = subprocess.run(['node', '-e', runtime], input=json.dumps({'flash': variant, 'upgrade': upgrade}),
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-if len(sys.argv) == 3:
+if len(sys.argv) in (3, 5):
     # Also exercise the actual LuCI sources selected by ImageBuilder.
     actual = module.integrate_view(Path(sys.argv[1]).read_text())
     actual_acl = module.integrate_acl(json.loads(Path(sys.argv[2]).read_text()))
-    assert actual_acl['luci-mod-system-flash']['write']['file'] == acl['write']['file']
+    assert actual_acl['n1-flash']['write']['file'] == acl['write']['file']
+    if len(sys.argv) == 5:
+        actual, upgrade = (Path(p).read_text() for p in sys.argv[3:])
     result = subprocess.run(['node', '-e', runtime], input=json.dumps({'flash': actual, 'upgrade': upgrade}),
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

@@ -406,8 +406,12 @@ preserve() {
             etc/banner|etc/profile*|etc/inittab|etc/init.d*|etc/rc.d*|etc/uci-defaults*|etc/hotplug.d*|\
             etc/modules*|etc/modprobe.d*|bin*|sbin*|lib*|usr/bin*|usr/sbin*|usr/libexec/n1*|\
             usr/lib/lua/luci/i18n/n1.*.lmo|usr/share/ucode/luci/template/header.ut|\
-            www/luci-static/resources/ui.js|www/luci-static/resources/n1/upgrade.js|\
-            www/luci-static/resources/view/system/flash.js|www/luci-static/resources/view/status/include/10_system.js|\
+            usr/share/ucode/luci/dispatcher.uc|usr/share/ucode/luci/template/admin_status/index.ut|\
+            usr/share/luci/menu.d/*|usr/share/rpcd/acl.d/*|\
+            www/luci-static/resources/n1/*|www/luci-static/resources/ui.js|www/luci-static/resources/luci.js|\
+            www/luci-static/resources/view/system/flash.js|www/luci-static/resources/view/system/n1*.js|\
+            www/luci-static/resources/view/status/index.js|www/luci-static/resources/view/status/include/10_system.js|\
+            www/luci-static/resources/view/status/include/11_n1_*.js|\
             boot*|dev*|proc*|sys*|tmp*|var*) continue ;;
         esac
         if [[ "$file" == etc/apk/repositories.d/* ]]; then

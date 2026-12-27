@@ -4,6 +4,7 @@
 'require baseclass';
 'require fs';
 'require ui';
+'require n1.upload as n1Upload';
 
 function failureReason(output) {
     return /^N1_ERROR: (.+)$/m.exec(output || '')?.[1];
@@ -175,7 +176,7 @@ return baseclass.extend({
                 const retain = keep.checked;
                 const mode = retain ? 'keep' : 'clean';
                 const firmware = verifiedDigest ? Promise.resolve() : run(['prepare']).then(function(file) {
-                    return ui.uploadFile(file, null, false).catch(function(error) {
+                    return n1Upload.uploadFile(file, null, false).catch(function(error) {
                         if (error?.message === _('Upload has been cancelled'))
                             throw error;
                         throw new Error(_('Firmware upload failed. Check the connection and available storage.'));

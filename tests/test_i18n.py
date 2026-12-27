@@ -15,6 +15,7 @@ import cli_i18n
 # Verified against immortalwrt/luci openwrt-25.12 modules/luci-base/po/zh_Hans/base.po
 # Git blob 6b263be4936326713e2c3eb69442772cc3be9c1f. Keep these in the stock catalog.
 NATIVE = {
+    'Local Time',
     'Actions', 'Apply backup?', 'Backup', 'Backup file list', 'Cancel', 'Checking image…',
     'Click "Generate archive" to download a tar archive of the current configuration files.',
     'Close', 'Configuration', 'Continue', 'Dismiss', 'Download backup', 'Firmware Version',

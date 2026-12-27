@@ -7,8 +7,7 @@ const path = require('node:path');
 const common = fs.readFileSync(path.join(__dirname, '../config/common.env'), 'utf8');
 const defaultIP = common.match(/^N1_DEFAULT_LAN_IP=(.+)$/m)[1];
 assert.equal(require('node:net').isIPv4(defaultIP), true);
-const source = fs.readFileSync(path.join(__dirname,
-    '../files/common/www/luci-static/resources/n1/upgrade.js'), 'utf8');
+const source = fs.readFileSync(process.argv[2] || path.join(__dirname, '../files/luci/upgrade.js'), 'utf8');
 const translations = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/i18n/zh-cn.json'), 'utf8'));
 const messages = {
     'Checking image…': '正在检查固件文件…', 'Verifying the uploaded image file.': '正在校验上传的固件文件。',
@@ -75,15 +74,17 @@ async function test(keep, fail, targetAddress, expectedHost,
         if (tag === 'input') inputs.push(node);
         return node;
     };
-    const ui = {
-        createHandlerFn: (context, fn) => (...args) => fn.apply(context, args),
+    const upload = {
         uploadFile: async (file, progress, showError) => {
             assert(file.endsWith('/firmware.img.gz'));
             assert.equal(showError, false, 'LuCI must leave firmware upload errors to the localized handler');
             uploads++;
             if (uploadFailure)
                 throw new Error('NetworkError: request failed');
-        },
+        }
+    };
+    const ui = {
+        createHandlerFn: (context, fn) => (...args) => fn.apply(context, args),
         showModal: (title, children) => { modal = { title, children }; modals.push(modal); },
         hideModal: () => { modal = null; },
         addNotification: (_, node) => notifications.push(node.children),
@@ -129,8 +130,8 @@ async function test(keep, fail, targetAddress, expectedHost,
     } };
     const window = { setInterval: fn => { poll = fn; return 1; }, clearInterval: () => {},
         setTimeout: (fn, delay) => { now += delay; fn(); }, location: { host: '10.20.3.42:8443' } };
-    const view = new Function('baseclass', 'fs', 'ui', 'E', '_', 'window', 'Date', 'document', source)(
-        baseclass, api, ui, E, translate, window, { now: () => now }, { documentElement: { lang: 'zh-Hans' } });
+    const view = new Function('baseclass', 'fs', 'ui', 'E', '_', 'window', 'Date', 'document', 'n1Upload', source)(
+        baseclass, api, ui, E, translate, window, { now: () => now }, { documentElement: { lang: 'zh-Hans' } }, upload);
     assert.equal(extensions, 1, 'LuCI module must extend baseclass');
     if (reset) {
         view.handleReset();
@@ -257,7 +258,7 @@ async function test(keep, fail, targetAddress, expectedHost,
 }
 
 async function testShutdown() {
-    const shutdown = fs.readFileSync(path.join(__dirname,
+    const shutdown = fs.readFileSync(process.argv[3] || path.join(__dirname,
         '../files/common/www/luci-static/resources/view/system/n1-poweroff.js'), 'utf8');
     for (const result of [0, 1, 75, 76, null]) {
         let modal, error, heading, calls = 0;

@@ -24,7 +24,12 @@ case "$header" in 00000801) echo 0 ;; *) echo 1 ;; esac > "$factory/boot-mode"
     etc/n1-build/transaction-abi etc/init.d/n1-boot-confirm usr/libexec/n1/boot-confirm \
     usr/libexec/n1/{boot-slots,transaction,engine,factory-store,runtime-confirm,device-writer,root-populate,upgrade-device}.sh \
     usr/libexec/n1/mounts.sh usr/libexec/n1/install-checks.sh etc/hotplug.d/block/10-mount \
-    www/luci-static/resources/n1/upgrade.js www/luci-static/resources/view/system/flash.js \
+    www/luci-static/resources/n1/{upload,upgrade}_*.js www/luci-static/resources/view/system/n1_flash_*.js \
+    www/luci-static/resources/view/status/include/{10_system,11_n1_*}.js \
+    www/luci-static/resources/view/system/{flash,n1-poweroff}.js \
+    usr/share/luci/menu.d/{luci-mod-system,zz-n1-system,n1-poweroff}.json \
+    usr/share/rpcd/acl.d/{luci-mod-system,n1-flash,n1-poweroff}.json \
+    etc/n1-build/luci-upstream.json \
     www/luci-static/resources/ui.js \
     usr/share/ucode/luci/template/header.ut usr/lib/lua/luci/i18n/n1.zh-cn.lmo \
     etc/n1-build/identity.json etc/n1-build/upgrade-abi \

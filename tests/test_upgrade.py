@@ -25,6 +25,18 @@ messages = json.loads((PROJECT / 'config/cli-i18n.json').read_text())
 SOURCE = localize((PROJECT / 'files/common/usr/libexec/n1/upgrade').read_text(), messages)
 
 
+luci_owned = [
+    'usr/share/luci/menu.d/zz-n1-system.json', 'usr/share/luci/menu.d/luci-mod-system.json',
+    'usr/share/rpcd/acl.d/n1-flash.json', 'usr/share/rpcd/acl.d/luci-mod-system.json',
+    'www/luci-static/resources/view/system/n1_flash_0123456789abcdef.js',
+    'www/luci-static/resources/view/system/flash.js','www/luci-static/resources/ui.js',
+    'www/luci-static/resources/n1/upload_0123456789abcdef.js',
+    'www/luci-static/resources/n1/upgrade_0123456789abcdef.js',
+    'www/luci-static/resources/view/status/include/11_n1_0123456789abcdef.js',
+    'www/luci-static/resources/view/status/include/10_system.js',
+    'usr/share/ucode/luci/template/header.ut',
+]
+
 def write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
@@ -66,6 +78,7 @@ with tempfile.TemporaryDirectory() as temporary:
         'etc/apk/world': 'base\n',
         'etc/apk/keys/official.pem': 'new key',
         'etc/shadow': 'root::0:0:99999:7:::\nsing-box:!:1:0:99999:7:::\n',
+        **dict.fromkeys(luci_owned, 'current LuCI'),
         'www/luci-static/resources/n1/upgrade.js': 'new upgrade view\n',
         'usr/lib/lua/luci/i18n/n1.zh-cn.lmo': 'new translations\n',
     }
@@ -347,7 +360,8 @@ unmount_loop_auto
         'etc/extra-app.conf': 'registered settings\n',
         'lib/apk/packages/extra.conffiles_static': (
             '/etc/extra-app.conf hash\n/etc/n1-build/source-commit hash\n/etc/n1-build/build-revision hash\n'
-            '/www/luci-static/resources/n1/upgrade.js hash\n/usr/lib/lua/luci/i18n/n1.zh-cn.lmo hash\n'
+            + ''.join('/'+p+' hash\n' for p in luci_owned)
+            + '/www/luci-static/resources/n1/upgrade.js hash\n/usr/lib/lua/luci/i18n/n1.zh-cn.lmo hash\n'
         ),
         'etc/n1-build/source-commit': 'b' * 40 + '\n',
         'etc/n1-build/build-revision': 'r10 · bbbbbbb\n',
@@ -362,6 +376,7 @@ unmount_loop_auto
         'etc/init.d/old-init': 'must not migrate',
         'etc/init.d/cron': '#!/bin/sh\nUSE_PROCD=1\n',
         'usr/bin/old-program': 'must not migrate',
+        **dict.fromkeys(luci_owned, 'obsolete LuCI'),
         'www/luci-static/resources/n1/upgrade.js': 'old upgrade view\n',
         'usr/lib/lua/luci/i18n/n1.zh-cn.lmo': 'old translations\n',
     }.items():
@@ -601,6 +616,8 @@ if [[ "$mode" == keep* || "$mode" == owner-failure ]]; then install keep "$3"; e
                 assert 'root::' in (installed / '.snapshots/etc-000/shadow').read_text()
                 assert not (installed / 'etc/init.d/old-init').exists()
                 assert not (installed / 'usr/bin/old-program').exists()
+                for asset in luci_owned:
+                    assert (installed/asset).read_text() == 'current LuCI', asset
                 assert (installed / 'www/luci-static/resources/n1/upgrade.js').read_text() == 'new upgrade view\n'
                 assert (installed / 'usr/lib/lua/luci/i18n/n1.zh-cn.lmo').read_text() == 'new translations\n'
                 if mode == 'keep-package':

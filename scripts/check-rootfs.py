@@ -12,6 +12,7 @@ from pathlib import Path
 
 from check_carbon_updater import check_carbon_updater
 from runtime_tools import audit_tools
+import luci_assets
 from network_deps import check_defaults
 from build_metadata import read_settings
 
@@ -63,7 +64,7 @@ required = [
     'usr/libexec/n1/mounts.sh', 'etc/hotplug.d/block/10-mount',
     'etc/n1-build/identity.json', 'usr/share/n1/NOTICE',
     'etc/n1-build/apk-keys.sha256',
-    'usr/libexec/n1/backup', 'www/luci-static/resources/n1/upgrade.js',
+    'usr/libexec/n1/backup', 'etc/n1-build/luci-upstream.json',
     'www/luci-static/resources/view/system/flash.js', 'www/luci-static/resources/ui.js',
 ]
 for name in required:
@@ -89,38 +90,14 @@ first_run = root / 'etc/first_run.sh'
 if first_run.is_file():
     assert 'docker' not in first_run.read_text(errors='replace').lower()
     assert 'adguard' not in first_run.read_text(errors='replace').lower()
-# One stock LuCI menu; all three actions use the N1 maintenance backend.
-revision = (root / 'etc/n1-build/build-revision').read_text().strip().replace(' · ', '-')
-header = (root / 'usr/share/ucode/luci/template/header.ut').read_text()
-assert re.search(r'/luci\.js\?v=[^"\n]+-n1-' + re.escape(revision) + r'">', header), \
-    'LuCI resource version must include this firmware build'
-upgrade_path = 'www/luci-static/resources/n1/upgrade.js'
-project = Path(__file__).resolve().parents[1]
-assert (root / upgrade_path).read_bytes() == (project / 'files/common' / upgrade_path).read_bytes(), \
-    'The packaged upgrade view must match the project source'
-native_flash = (root / 'www/luci-static/resources/view/system/flash.js').read_text()
-assert "L.bind(n1Upgrade.handleUpload, n1Upgrade)" in native_flash
-assert 'uploadFile(path, progressStatusNode, showError = true)' in (
-    root / 'www/luci-static/resources/ui.js').read_text()
-assert "/usr/libexec/n1/backup" in native_flash
-assert "/sbin/sysupgrade" not in native_flash
-menu = json.loads((root / 'usr/share/luci/menu.d/luci-mod-system.json').read_text())
-assert menu['admin/system/flash']['action']['path'] == 'system/flash'
-carbon_menu = json.loads((root / 'usr/share/luci/menu.d/luci-theme-carbon.json').read_text())
+assert luci_assets.fingerprint(root) == json.loads((root/'etc/n1-build/luci-upstream.json').read_text())
+required.extend(luci_assets.audit(root))
 power_acl = json.loads((root / 'usr/share/rpcd/acl.d/n1-poweroff.json').read_text())
 assert power_acl['n1-poweroff']['write']['file'] == {'/usr/libexec/n1/poweroff': ['exec']}
-power_menu = json.loads((root / 'usr/share/luci/menu.d/n1-poweroff.json').read_text())
-assert (carbon_menu['admin/system/carbon-update']['order'] <
-        menu['admin/system/reboot']['order'] <
-        power_menu['admin/system/n1-poweroff']['order']), 'Theme/reboot/shutdown order changed'
 for extra in ['usr/share/luci/menu.d/n1-upgrade.json',
               'usr/share/rpcd/acl.d/n1-upgrade.json',
               'www/luci-static/resources/view/system/n1-upgrade.js']:
     assert not (root / extra).exists(), f'Unexpected duplicate upgrade entry: {extra}'
-acl = json.loads((root / 'usr/share/rpcd/acl.d/luci-mod-system.json').read_text())
-grants = acl['luci-mod-system-flash']['write']['file']
-assert '/usr/libexec/n1/upgrade' in grants and '/usr/libexec/n1/backup' in grants
-assert not any(k.startswith('/sbin/sysupgrade') for k in grants)
 assert {'nf_flow_table_inet', 'nft_flow_offload'} <= set(
     (root / 'etc/modules.d/nft-offload').read_text().split())
 preset = (root / 'etc/uci-defaults/zz-spadesv-n1').read_text()

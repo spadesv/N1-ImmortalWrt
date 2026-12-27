@@ -144,6 +144,11 @@ if [[ ${1:-} == --preflight ]]; then
     tree=${targets[0]}
     python3 "$project/scripts/runtime_tools.py" "$tree"
     cp -a "$ib/files/etc/n1-build" "$tree/etc/"
+    # The manifest tree has no FILES overlay. Supply only our shutdown entry.
+    for asset in usr/share/{rpcd/acl.d,luci/menu.d}/n1-poweroff.json www/luci-static/resources/view/system/n1-poweroff.js; do
+        [[ ! -e "$tree/$asset" && ! -L "$tree/$asset" ]]
+        install -D -m 0644 "$ib/files/$asset" "$tree/$asset"
+    done
 else
     mapfile -t roots < <(find "$manifest_dir" -maxdepth 1 -type f -name '*rootfs.tar.gz' ! -name '*-targz-rootfs.tar.gz')
     [[ ${#roots[@]} -eq 1 ]] || { echo 'Expected exactly one rootfs archive' >&2; exit 1; }
@@ -186,12 +191,17 @@ elif ! grep -Fq "hostname:string:$DISTRIBUTION" "$system_init"; then
 fi
 grep -Fq "hostname:string:$DISTRIBUTION" "$system_init"
 
-python3 "$project/scripts/customize-status.py" "$tree"
+if [[ ${1:-} == --preflight ]]; then
+    python3 "$project/tests/test_luci_updates.py" "$tree" "$manifest"
+fi
+python3 "$project/scripts/luci_assets.py" "$tree"
 python3 "$project/tests/test_network_sync.py" "$tree/lib/functions/network.sh"
 python3 "$project/tests/test_native_flash.py" \
     "$tree/www/luci-static/resources/view/system/flash.js" \
     "$tree/usr/share/rpcd/acl.d/luci-mod-system.json"
-python3 "$project/scripts/integrate-native-flash.py" "$tree"
+for script in "$tree"/www/luci-static/resources/{n1/*.js,view/system/n1_flash_*.js,view/status/include/11_n1_*.js}; do
+    node --check "$script"
+done
 node --check "$tree/www/luci-static/resources/view/system/flash.js"
 node --check "$tree/www/luci-static/resources/ui.js"
 # Detect changes to the resolved APK set between runners, even with unchanged feed URLs.

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # SPDX-FileCopyrightText: 2026 SpadesV
 """Rewire the stock LuCI flash view without changing its native form layout."""
+import hashlib
 import json
 import re
 import sys
@@ -25,7 +26,7 @@ def replace_between(source, first, last, replacement):
 def integrate_view(source):
     if source.count("'require ui';") != 1:
         raise ValueError("Missing LuCI UI import")
-    source = source.replace("'require ui';", "'require ui';\n'require n1.upgrade as n1Upgrade';")
+    source = source.replace("'require ui';", "'require ui';\n'require n1.upgrade as n1Upgrade';\n'require n1.upload as n1Upload';")
     source = replace_between(source, "\nconst callSystemValidateFirmwareImage", "\nconst mapdata =", "\n")
     source = replace_between(source, "\thandleBackup(ev) {", "\thandleFirstboot(ev) {", '''
 \thandleBackup(ev) {
@@ -58,7 +59,7 @@ def integrate_view(source):
 \thandleRestore(ev) {
 \t\tlet digest;
 \t\tconst discard = () => fs.exec('/usr/libexec/n1/backup', n1Upgrade.commandArgs([ 'discard', digest ])).catch(() => {});
-\t\treturn ui.uploadFile('/tmp/n1-config.tar.gz', null).then(function(reply) {
+\t\treturn n1Upload.uploadFile('/tmp/n1-config.tar.gz', null).then(function(reply) {
 \t\t\tif (typeof reply?.sha256sum !== 'string' || !/^[0-9a-f]{64}$/.test(reply.sha256sum))
 \t\t\t\tthrow new Error(_('Invalid backup archive'));
 \t\t\tdigest = reply.sha256sum;
@@ -230,46 +231,131 @@ def integrate_upload_diagnostics(source):
         raise ValueError('Unknown LuCI upload failure notification')
     return source
 
+def upload_module(source):
+    # Reuse the installed LuCI dialog and CGI transport only for N1 callers.
+    # Guard both method boundaries on source and jsmin input.
+    start = list(re.finditer(r'\buploadFile\(\s*path\s*,\s*progressStatusNode\s*\)\s*\{', source))
+    end = list(re.finditer(r'\bpingDevice\(\s*proto\s*,\s*ipaddr\s*\)\s*\{', source))
+    if len(start) != 1 or len(end) != 1 or start[0].start() >= end[0].start():
+        raise ValueError('Unknown LuCI upload method boundaries')
+    method = source[start[0].start():end[0].start()]
+    method = re.sub(r"\s*(?:/\*\*[^*].*?\*/\s*)?\Z", "", method, flags=re.S)
+    if not re.search(r"\}\s*,\Z", method):
+        raise ValueError('Unknown LuCI upload method end')
+    method = integrate_upload_diagnostics(method).replace('UI.prototype.', 'ui.')
+    for token in ('/cgi-upload', 'rpc.getSessionID()', 'request.post(', 'data.append(', 'resolveFn(reply)'):
+        if token not in method:
+            raise ValueError('Unknown LuCI upload transport: ' + token)
+    if 'UI.prototype' in method:
+        raise ValueError('Unexpected LuCI UI reference')
+    return """'use strict';
+'require baseclass';
+'require ui';
+'require dom';
+'require request';
+'require rpc';
+return baseclass.extend({
+""" + method + "\n});\n"
+
+
 def integrate_acl(data):
-    group = data["luci-mod-system-flash"]
-    read, write = group["read"], group["write"]
-    read["cgi-io"] = ["download"]
-    read["file"] = {
-        "/.reserved/openwrt_config.tar.gz": ["read"],
-        "/etc/amlogic_backup_list.conf": ["read"],
-    }
-    write["file"] = {
-        "/usr/libexec/n1/backup": ["exec"],
-        "/usr/libexec/n1/upgrade": ["exec"],
-        "/etc/amlogic_backup_list.conf": ["write"],
-        "/mnt/mmcblk*p4/.n1-upgrade/firmware.img.gz": ["write"],
-        "/tmp/n1-config.tar.gz": ["write"],
-    }
-    write["ubus"].pop("system", None)
-    assert "exec" in write["ubus"]["file"]
-    return data
+    # Keep the upstream permission group separate. Do not inherit future grants.
+    stock = data.get('luci-mod-system-flash')
+    if not isinstance(stock, dict):
+        raise ValueError('Missing LuCI flash permission group')
+    for access, scope, required in (
+            ('read', 'cgi-io', {'download'}), ('write', 'cgi-io', {'upload'}),
+            ('read', 'ubus', {'read'}), ('write', 'ubus', {'exec', 'write'})):
+        section = stock.get(access)
+        methods = section.get(scope) if isinstance(section, dict) else None
+        if scope == 'ubus':
+            methods = methods.get('file') if isinstance(methods, dict) else None
+        if not isinstance(methods, list) or not required.issubset(methods):
+            raise ValueError(f'Unexpected LuCI flash permissions: {access}/{scope}')
+    return {'n1-flash': {
+        'description': stock.get('description', 'Grant access to flash operations'),
+        'read': {
+            'cgi-io': ['download'],
+            'file': {
+                '/.reserved/openwrt_config.tar.gz': ['read'],
+                '/etc/amlogic_backup_list.conf': ['read'],
+            },
+            'ubus': {'file': ['read']},
+        },
+        'write': {
+            'cgi-io': ['upload'],
+            'file': {
+                '/usr/libexec/n1/backup': ['exec'],
+                '/usr/libexec/n1/upgrade': ['exec'],
+                '/etc/amlogic_backup_list.conf': ['write'],
+                '/mnt/mmcblk*p4/.n1-upgrade/firmware.img.gz': ['write'],
+                '/tmp/n1-config.tar.gz': ['write'],
+            },
+            'ubus': {'file': ['exec', 'write']},
+        },
+    }}
 
-def integrate_menu(data):
-    reboot = data['admin/system/reboot']
-    if reboot.get('action') != {'type': 'view', 'path': 'system/reboot'}:
-        raise ValueError('Unknown LuCI reboot entry')
-    # Carbon's own menu remains untouched, including after theme updates.
-    reboot['order'] = 96
-    return data
 
-if __name__ == "__main__":
-    root = Path(sys.argv[1])
-    view = root / "www/luci-static/resources/view/system/flash.js"
-    ui = root / "www/luci-static/resources/ui.js"
-    acl = root / "usr/share/rpcd/acl.d/luci-mod-system.json"
-    menu = root / "usr/share/luci/menu.d/luci-mod-system.json"
-    new_view = integrate_view(view.read_text())
-    new_ui = integrate_upload_diagnostics(ui.read_text())
-    new_acl = json.dumps(integrate_acl(json.loads(acl.read_text())),
-                         ensure_ascii=False, indent=2) + "\n"
-    new_menu = json.dumps(integrate_menu(json.loads(menu.read_text())),
-                          ensure_ascii=False, indent=2) + "\n"
-    view.write_text(new_view)
-    ui.write_text(new_ui)
-    acl.write_text(new_acl)
-    menu.write_text(new_menu)
+def integrate_menu(data, view):
+    # LuCI merges fields by route in glob order. Keep native titles and ACLs
+    # on unrelated entries. No duplicate URL and no generic flash fallback.
+    for name in ('flash', 'reboot'):
+        entry = data.get('admin/system/' + name)
+        if not isinstance(entry, dict) or entry.get('action') != {'type': 'view', 'path': 'system/' + name}:
+            raise ValueError('Unknown LuCI menu entry: ' + name)
+    flash = data['admin/system/flash']
+    if flash.get('title') != 'Backup / Flash Firmware' or flash.get('order') != 70:
+        raise ValueError('Unknown LuCI flash menu title or order')
+    if flash.get('depends') != {'acl': ['luci-mod-system-flash']}:
+        raise ValueError('Unknown LuCI flash dependencies')
+    return {
+        'admin/system/flash': {
+            'action': {'type': 'view', 'path': view},
+            'depends': {'acl': ['n1-flash']},
+        },
+        'admin/system/reboot': {'order': 96},
+    }
+
+
+def render_files(root):
+    resources = root / 'www/luci-static/resources'
+    acl = root / 'usr/share/rpcd/acl.d'
+    menu = root / 'usr/share/luci/menu.d'
+    view = integrate_view((resources / 'view/system/flash.js').read_text())
+    upload = upload_module((resources / 'ui.js').read_text())
+    upgrade = (Path(__file__).resolve().parents[1] / 'files/luci/upgrade.js').read_text()
+    for script in (view, upgrade):
+        if script.count('require n1.upload as n1Upload') != 1 or 'n1Upload.uploadFile(' not in script:
+            raise ValueError('Missing N1 upload binding')
+    # Content-version the entire dependency chain without changing header.ut.
+    key = hashlib.sha256('\0'.join((view, upload, upgrade)).encode()).hexdigest()[:16]
+    route = 'system/n1_flash_' + key
+    view = view.replace('require n1.upgrade as', f'require n1.upgrade_{key} as')
+    view = view.replace('require n1.upload as', f'require n1.upload_{key} as')
+    upgrade = upgrade.replace('require n1.upload as', f'require n1.upload_{key} as')
+    grants = integrate_acl(json.loads((acl / 'luci-mod-system.json').read_text()))
+    entries = integrate_menu(json.loads((menu / 'luci-mod-system.json').read_text()), route)
+    return (
+        (resources / f'n1/upload_{key}.js', upload),
+        (resources / f'n1/upgrade_{key}.js', upgrade),
+        (resources / f'view/{route}.js', view),
+        (acl / 'n1-flash.json', json.dumps(grants, indent=2) + '\n'),
+        (menu / 'zz-n1-system.json', json.dumps(entries, indent=2) + '\n'),
+    )
+
+
+def install(root):
+    files = render_files(root)
+    # The template stays outside the runtime overlay. Only versioned assets
+    # belong here, so do not merge with an existing package directory or link.
+    directory = root / 'www/luci-static/resources/n1'
+    directory.mkdir()
+    directory.chmod(0o755)
+    for path, content in files:
+        with path.open('x') as output:
+            output.write(content)
+        path.chmod(0o644)
+
+
+if __name__ == '__main__':
+    install(Path(sys.argv[1]))
