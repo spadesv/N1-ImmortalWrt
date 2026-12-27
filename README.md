@@ -19,13 +19,15 @@
 
 ## 📌 核心概览
 
+<div align="center">
+
 | 📦 固件版本 R26 | 详情 | 🔑 登录信息 | 详情 |
 | :--- | :--- | :--- | :--- |
 | **系统** | ImmortalWrt 25.12.2 | **管理页面** | [http://192.168.2.253](http://192.168.2.253) |
 | **内核** | 6.18.71（Flippy-95+） | **用户名** | `root` |
 | **主题** | Carbon 1.2.6-r1 | **密码** | *(空)* 首登后设置 |
 
-<br>
+</div>
 
 ## 📸 界面预览
 
@@ -33,25 +35,24 @@
 | :---: | :---: |
 | [![系统概览](docs/images/overview.webp)](docs/images/overview.webp) | [![系统信息](docs/images/system.webp)](docs/images/system.webp) |
 
-<br>
-
 ## 🧩 内置组件
 
-| 用途 | 包含组件 |
+<div align="center">
+
+| 用途 | 组件与说明 |
 | :--- | :--- |
-| **🧰 网络工具** | `HomeProxy 26.298.29275~c84adb9`（核心： `sing-box 1.12.25-r1`） |
+| **🧰 网络工具** | `HomeProxy 26.298.29275~c84adb9` · `sing-box 1.12.25-r1`<br>单独升级其中一项前，请先确认两者的版本兼容性。 |
 | **🧩 内核扩展** | `kmod-nft-queue` · `kmod-nft-socket` · `kmod-dummy` 及相关依赖 |
+| **🔌 网络扩展** | WireGuard、dae 和 daed 的内核依赖已预装，可在 LuCI 中按需安装插件。<br>`luci-proto-wireguard` · `luci-app-dae` · `luci-app-daed` |
 | **⚙️ 系统管理** | 防火墙 · 软件包管理 · ttyd 网页终端 |
 | **🔎 诊断工具** | `iperf3` · `mtr` · `CoreMark` · `htop` · `tcpdump` · `ethtool` |
 | **💾 安装维护** | eMMC 安装 · A/B 双分区升级 · 备份与恢复 · 恢复出厂设置 |
 
-> 💡 **扩展说明**
+</div>
+
+> 🐳 **Docker**
 >
-> 固件已预装 WireGuard、dae 和 daed 所需的内核依赖。可在 LuCI 软件包管理中按需安装 `luci-proto-wireguard`、`luci-app-dae` 或 `luci-app-daed`。
->
-> R26 已集成 Docker 所需的内核依赖。Docker 服务和管理界面未预装，如需使用，请先确认存储空间充足，再安装 `dockerd` 和 `luci-app-dockerman`。
->
-> 单独升级 HomeProxy 或 sing-box 前，请先确认两者的版本兼容性。
+> 自 R26 起，固件已集成 Docker 所需的内核依赖，未预装 Docker 服务和管理界面。请先确认存储空间充足，再按需安装 `dockerd` 和 `luci-app-dockerman`。
 
 <br>
 
