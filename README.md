@@ -27,6 +27,14 @@
 
 <br>
 
+## 📸 界面预览
+
+| 系统概览 | 系统信息 |
+| :---: | :---: |
+| [![系统概览](docs/images/overview.webp)](docs/images/overview.webp) | [![系统信息](docs/images/system.webp)](docs/images/system.webp) |
+
+<br>
+
 ## 🧩 内置组件
 
 | 用途 | 包含组件 |
