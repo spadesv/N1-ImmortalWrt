@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       update_type:
-        description: 固件更新类型（首次发布 r26 前统一构建 r26）
+        description: 固件更新类型（预检通过后分配新编号）
         type: choice
         required: true
         default: '小版本更新'
@@ -53,6 +53,7 @@ jobs:
       TZ: Asia/Shanghai
       OPENSSL_CONF: /etc/ssl/openssl.cnf
     outputs:
+      planned: ${{ steps.plan.outputs.number }}
       lock: ${{ steps.inputs.outputs.lock }}
       receipt: ${{ steps.inputs.outputs.receipt }}
       manifest: ${{ steps.inputs.outputs.manifest }}
@@ -61,6 +62,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: 核对固件编号记录
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          UPDATE_TYPE: ${{ inputs.update_type }}
+        run: python3 scripts/revision.py plan
 
       - name: 安装构建依赖
         run: |
@@ -124,24 +133,33 @@ jobs:
   revision:
     name: 分配固件编号
     needs: preflight
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       number: ${{ steps.series_number.outputs.number }}
+      tag: ${{ steps.series_number.outputs.tag }}
     steps:
       - name: 检出项目源码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: 核对内核系列发布编号
+      - name: 记录固件编号与构建标签
         id: series_number
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          KERNEL_SERIES: '6.18'
           UPDATE_TYPE: ${{ inputs.update_type }}
-        run: bash scripts/next-revision.sh
+          PLANNED_NUMBER: ${{ needs.preflight.outputs.planned }}
+          N1_LOCK: ${{ needs.preflight.outputs.lock }}
+          N1_RECEIPT: ${{ needs.preflight.outputs.receipt }}
+        run: |
+          mkdir -p .work dist
+          printf '%s' "$N1_LOCK" | base64 -d > .work/resolved.env
+          printf '%s' "$N1_RECEIPT" | base64 -d > dist/resolved-upstreams.json
+          python3 scripts/revision.py reserve
 
   build:
     name: 构建与校验固件
@@ -160,6 +178,9 @@ jobs:
       TZ: Asia/Shanghai
       OPENSSL_CONF: /etc/ssl/openssl.cnf
     steps:
+      - name: 检查构建次数
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo '请发起新的固件构建，已分配的编号不能重复使用。' >&2; exit 1; }
       - name: 检出项目源码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,12 +215,14 @@ jobs:
 
       - name: 校验发布标签
         env:
+          RESERVED_TAG: ${{ needs.revision.outputs.tag }}
           KERNEL_SERIES: '6.18'
           RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
           N1_BUILD_NUMBER: ${{ needs.revision.outputs.number }}
         run: |
           source scripts/lib.sh
           [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$RELEASE_TAG" == "$RESERVED_TAG" ]]
           [[ "$KERNEL_RELEASE" == "$KERNEL_SERIES".* ]]
           [[ "$RELEASE_TAG" == "immortalwrt-${FIRMWARE_VERSION}-r${N1_BUILD_NUMBER}-${KERNEL_RELEASE}" ]]
 
@@ -241,7 +264,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: N1-ImmortalWrt-r${{ needs.revision.outputs.number }}-test
-          overwrite: true
           path: |
             dist/release/
             dist/*.json

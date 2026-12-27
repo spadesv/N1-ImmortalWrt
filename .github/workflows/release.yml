@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: 固件编号（已通过实机验收，例如 r26 或 r26.1）
+        description: 固件编号（已通过实机验收，例如 r26.1 或 r27）
         type: string
         required: true
 
@@ -53,13 +53,7 @@ jobs:
           [[ "${images[0]}" =~ ^immortalwrt-[0-9a-z.+-]+\.img\.gz$ ]]
           [[ $(sha256sum -- "${images[0]}") == "$(cat SHA256SUMS)" ]]
 
-      - name: 重新核对发布编号
-        id: series_number
-        run: bash scripts/next-revision.sh
-
       - name: 发布正式固件
-        env:
-          NEXT_NUMBER: ${{ steps.series_number.outputs.number }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^immortalwrt-[0-9]+\.[0-9]+\.[0-9]+-r([1-9][0-9]*(\.[1-9][0-9]*)?)-6\.18\.[0-9]+-flippy-[0-9]+\+o?$ ]]
@@ -97,26 +91,8 @@ jobs:
           image="firmware/release/$RELEASE_TAG.img.gz"
           [[ -s "$image" ]] || { echo '固件文件名与构建编号不匹配，已停止发布。' >&2; exit 1; }
           marker="<!-- n1-build: ${FIRMWARE_ARTIFACT} -->"
-          occupied() { echo '本轮发布标签已被其他构建占用。' >&2; exit 1; }
-          # Check drafts against the same release list used to revalidate the number.
-          jq --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]' \
-            "$RUNNER_TEMP/n1-releases.json" > matches.json
-          case "$(jq 'length' matches.json)" in
-            0)
-              state=create
-              ;;
-            1)
-              jq -e --arg sha "$BUILD_SHA" --arg marker "$marker" \
-                '.[0] | .target_commitish == $sha and ((.body // "") | contains($marker))' matches.json >/dev/null || occupied
-              state=$(jq -r 'if .[0].draft then "resume" else "published" end' matches.json)
-              ;;
-            *) occupied ;;
-          esac
-          if [[ "$state" != published ]]; then
-            [[ "$number" == "$NEXT_NUMBER" ]] || occupied
-            gh api "repos/$GH_REPO/tags?per_page=100" --paginate | jq -s . > tags.json
-            jq -e --arg tag "$RELEASE_TAG" 'length > 0 and all(.[][]; .name != $tag)' tags.json >/dev/null || occupied
-          fi
+          state=$(python3 scripts/revision.py release)
+          [[ "$state" == create || "$state" == resume ]]
           {
             printf 'ImmortalWrt %s · Kernel %s  \n' "$FIRMWARE_VERSION" "$KERNEL_RELEASE"
             app_version=$(awk -F= '$1=="luci-app-homeproxy" { print $2 }' firmware/resolved-package-versions.txt)
@@ -128,17 +104,13 @@ jobs:
             printf '\n%s\n' "$marker"
           } > release-notes.md
           if [ "$state" = create ]; then
-            gh release create "$RELEASE_TAG" --draft --target "$BUILD_SHA" \
+            gh release create "$RELEASE_TAG" --verify-tag --draft --target "$BUILD_SHA" \
               --title "$title" --notes-file release-notes.md
           elif [ "$state" = resume ]; then
             gh release edit "$RELEASE_TAG" --title "$title" --notes-file release-notes.md
           fi
-          if [ "$state" != published ]; then
-            gh release upload "$RELEASE_TAG" "$image" firmware/release/SHA256SUMS --clobber
-          fi
+          gh release upload "$RELEASE_TAG" "$image" firmware/release/SHA256SUMS --clobber
           gh release download "$RELEASE_TAG" --dir verify --pattern '*.img.gz' --pattern SHA256SUMS
           cmp firmware/release/SHA256SUMS verify/SHA256SUMS
           (cd verify; sha256sum -c SHA256SUMS)
-          if [ "$state" != published ]; then
-            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=true
-          fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest=true
