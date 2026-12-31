@@ -5,7 +5,7 @@
   
   <p><em>基于 ImmortalWrt 稳定版，专为斐讯 N1 深度定制的旁路由固件</em></p>
 
-  <a href="https://github.com/immortalwrt/immortalwrt"><img src="https://img.shields.io/badge/ImmortalWrt-25.12.2-blue.svg?style=flat-square" alt="ImmortalWrt"></a>
+  <a href="https://github.com/immortalwrt/immortalwrt"><img src="https://img.shields.io/badge/ImmortalWrt-25.12.3-blue.svg?style=flat-square" alt="ImmortalWrt"></a>
   <a href="https://github.com/unifreq/openwrt_packit"><img src="https://img.shields.io/badge/Kernel-6.18.71--flippy--95%2B-orange.svg?style=flat-square" alt="Kernel 6.18.71-flippy-95+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--2.0-green.svg?style=flat-square" alt="License"></a>
 
@@ -21,7 +21,7 @@
 
 | 📦 固件版本 | 详情 | 🔑 登录信息 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **系统** | ImmortalWrt 25.12.2 | **管理页面** | [http://192.168.2.253](http://192.168.2.253) |
+| **系统** | ImmortalWrt 25.12.3 | **管理页面** | [http://192.168.2.253](http://192.168.2.253) |
 | **内核** | 6.18.71（Flippy-95+） | **用户名** | `root` |
 | **主题** | Carbon 1.2.6-r1 | **密码** | *(空)* 首登后设置 |
 
